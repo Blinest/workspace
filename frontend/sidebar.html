@@ -6559,15 +6559,8 @@
   }
 
   $("btnPull").addEventListener("click", function(){
-    /* 第一次点：比对；比对完再点：弹选择框 */
-    if (window.__pullCandidates && Date.now() - (window.__pullAt || 0) < 120000) {
-      askPullSource();
-      return;
-    }
-    pullCloud().then(function(){
-      window.__pullAt = Date.now();
-      if (window.__pullCandidates) askPullSource();
-    });
+    /* 和主界面「↓ 拉取」同一套逻辑 */
+    doPull();
   });
 
   /* ================= 番茄钟（圆形计时） =================
@@ -6935,13 +6928,42 @@
       } catch(e){}
     }, 1500);
   }
+  /* ================= 拉取：唯一入口 =================
+     侧边栏的 ↓ 按钮、主界面的「↓ 拉取」都走这里，
+     保证两边行为完全一致。
+
+     行为（两步，避免误覆盖）：
+       1) 比对本地思源 / 云端 / 工作台，得出差异
+       2) 立刻弹选择框，让用户决定以哪一端为准
+     askPullSource 在下面才定义，所以这里用「稍后调用」的方式，
+     等运行时它已经在作用域里了。 */
+  function doPull(){
+    return Promise.resolve(pullCloud()).then(function(res){
+      var cand = window.__pullCandidates;
+      if (!cand) {
+        todoHint("没有可比对的数据：检查思源连接（设置 → 思源笔记连接）", "#d9a015");
+        return;
+      }
+      try { askPullSource(); } catch(e){
+        todoHint("弹选择框失败：" + ((e && e.message) || e), "#b4453a");
+      }
+    }).catch(function(e){
+      todoHint("拉取失败：" + ((e && e.message) || e), "#b4453a");
+    });
+  }
+
   /* 主界面点「拉取/推送」时通过 localStorage 发指令，这里执行 */
   window.addEventListener("storage", function(e){
-    if (e.key === "dsh.worktable.syncCmd.v1" && e.newValue) {
-      var cmd = "";
-      try { cmd = JSON.parse(e.newValue).cmd || ""; } catch(err){}
-      if (cmd === "push") pushTodos(false);
-      else if (cmd === "pull") pullCloud();
+    if (e.key !== "dsh.worktable.syncCmd.v1" || !e.newValue) return;
+    var cmd = "";
+    try { cmd = JSON.parse(e.newValue).cmd || ""; } catch(err){}
+    if (cmd === "push") {
+      pushTodos(false);
+      return;
+    }
+    if (cmd === "pull") {
+      /* 和侧边栏 ↓ 按钮同一套逻辑 */
+      doPull();
     }
   });
   window.addEventListener("storage", function(e){
