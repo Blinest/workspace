@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.7.5 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.7.6 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -1694,7 +1694,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.5</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.6</span>
   </div>
 </div>
 
@@ -1704,7 +1704,41 @@ window.DSW_CONFIG={siyuanBase:"http://127.0.0.1:6806",siyuanToken:"",aiBase:"htt
 </script>
 
 <script>
-(function(){"use strict";const h=t=>document.getElementById(t),te="dsh.worktable.learninggraph.v1",Z=window.DSW_CONFIG||{},Ke=Z.subPages||{},ee=String(Z.fileApi||""),SNAPSHOT_STEPS={},pt={base:Z.siyuanBase||"http://127.0.0.1:6806",token:Z.siyuanToken||"",aiBase:Z.aiBase||"https://api.example.com/v1/chat/completions",aiModel:Z.aiModel||"your-model-name",aiKey:Z.aiKey||""},wt={source:"",generatedAt:"",summary:"",phases:[]},b={settings:Object.assign({},pt),loaded:!1,loading:!1,notebooks:{},docs:[],tags:{},docTags:{},heads:[],concepts:[],nodes:[],edges:[],layout:{nodes:[],edges:[],raf:null}};function Xe(){try{const t=JSON.parse(localStorage.getItem(te));t&&typeof t=="object"&&(b.settings=Object.assign({},pt,t))}catch{}h("apiBase").value=b.settings.base,h("apiToken").value=b.settings.token,h("aiBase").value=b.settings.aiBase,h("aiModel").value=b.settings.aiModel,h("aiKey").value=b.settings.aiKey,se()}function ne(){
+(function(){"use strict";const h=t=>document.getElementById(t),te="dsh.worktable.learninggraph.v1",Z=window.DSW_CONFIG||{},Ke=Z.subPages||{},ee=String(Z.fileApi||""),SNAPSHOT_STEPS={},pt={base:Z.siyuanBase||"http://127.0.0.1:6806",token:Z.siyuanToken||"",aiBase:Z.aiBase||"https://api.example.com/v1/chat/completions",aiModel:Z.aiModel||"your-model-name",aiKey:Z.aiKey||""},wt={source:"",generatedAt:"",summary:"",phases:[]},b={settings:Object.assign({},pt),loaded:!1,loading:!1,notebooks:{},docs:[],tags:{},docTags:{},heads:[],concepts:[],nodes:[],edges:[],layout:{nodes:[],edges:[],raf:null}};function Xe(){
+  /* ⚠ 从 localStorage 读；如果里面没有 token，再去 SQLite 直接补一次。
+     换成 kv-bridge 之后，页面刚加载时内存镜像可能还没同步完，
+     这时读到的 token 是空的，接着任何一次保存都会把空值写回去。 */
+  var loaded = null;
+  try { loaded = JSON.parse(localStorage.getItem(te)); } catch(eL){}
+  if (loaded && typeof loaded == "object") {
+    b.settings = Object.assign({}, pt, loaded);
+  }
+  if (!b.settings.token) {
+    /* 兜底：直接问 SQLite */
+    try {
+      var inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+      if (inv) {
+        inv("kv_get", { key: te }).then(function(raw){
+          var o = null;
+          try { o = JSON.parse(raw || "null"); } catch(e2){}
+          if (o && o.token) {
+            b.settings = Object.assign({}, pt, o);
+            if (h("apiToken")) h("apiToken").value = o.token;
+            if (h("apiBase")) h("apiBase").value = b.settings.base;
+            try { localStorage.setItem(te, JSON.stringify(b.settings)); } catch(e3){}
+            se();
+          }
+        }).catch(function(){});
+      }
+    } catch(eK){}
+  }
+  if (h("apiBase")) h("apiBase").value = b.settings.base;
+  if (h("apiToken")) h("apiToken").value = b.settings.token;
+  if (h("aiBase")) h("aiBase").value = b.settings.aiBase;
+  if (h("aiModel")) h("aiModel").value = b.settings.aiModel;
+  if (h("aiKey")) h("aiKey").value = b.settings.aiKey;
+  se();
+}function ne(){
   /* ⚠ 输入框为空时保留原值，不要覆盖。
      这些框常常没被碰过（值就是空串），
      无脑写回会把已经配好的 token / key 抹掉。 */

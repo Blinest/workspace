@@ -3501,8 +3501,31 @@
 
   /* ---------- 思源 API（与主窗口共用同一份 localStorage 配置） ---------- */
   var CFG_KEY = "dsh.worktable.learninggraph.v1";
+  var _cfgPatched = false;
   function cfg(){
-    try { return JSON.parse(localStorage.getItem(CFG_KEY)) || {}; } catch(e){ return {}; }
+    var o = {};
+    try { o = JSON.parse(localStorage.getItem(CFG_KEY)) || {}; } catch(e){ o = {}; }
+    /* 页面刚加载时 kv-bridge 的内存镜像可能还没同步完，
+       读到的 token 是空的 —— 那样所有思源请求都会失败
+       （表现为"文档检索：思源未连接"）。这里用 SQLite 兜一次。 */
+    if (!o.token && !_cfgPatched) {
+      try {
+        var inv0 = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+        if (inv0) {
+          _cfgPatched = true;    /* 只试一次，避免刷屏 */
+          inv0("kv_get", { key: CFG_KEY }).then(function(raw){
+            var real = null;
+            try { real = JSON.parse(raw || "null"); } catch(e2){}
+            if (real && real.token) {
+              localStorage.setItem(CFG_KEY, JSON.stringify(real));
+              /* 让依赖配置的卡片重新拉一次 */
+              try { if (typeof renderGraph === "function") renderGraph(); } catch(e3){}
+            }
+          }).catch(function(){});
+        }
+      } catch(eK){}
+    }
+    return o;
   }
   function syPost(path, body){
     var c = cfg();
@@ -3538,11 +3561,28 @@
     d0.setHours(0,0,0,0);
     var todayStamp = stamp(d0);
 
+    /* ⚠ 思源 /api/query/sql 单次返回有条数上限（实测 64 条），
+       不是 SQLite 的完整结果。今天编辑 150+ 篇时必须分页取，
+       否则排名靠后的文档（如第143名的第3章）永远拿不到。 */
+    function sqlAll(stmt, pageSize){
+      pageSize = pageSize || 64;
+      var all = [];
+      function fetchPage(offset){
+        return sql(stmt + " LIMIT " + pageSize + " OFFSET " + offset).then(function(rows){
+          rows = rows || [];
+          if (rows.length) all = all.concat(rows);
+          if (rows.length < pageSize) return all;
+          return fetchPage(offset + pageSize);
+        });
+      }
+      return fetchPage(0);
+    }
+
     Promise.all([
       /* 总文档数 */
       sql("SELECT count(*) AS n FROM blocks WHERE type='d' AND box!=''"),
-      /* 今天编辑过的文档 */
-      sql("SELECT id, content, updated, box FROM blocks WHERE type='d' AND box!='' AND updated >= '" + todayStamp + "' ORDER BY updated DESC LIMIT 20")
+      /* 今天编辑过的文档（分页取全） */
+      sqlAll("SELECT id, content, updated, box FROM blocks WHERE type='d' AND box!='' AND updated >= '" + todayStamp + "' ORDER BY updated DESC")
     ]).then(function(r){
       var docs = (r[0] && r[0][0] && r[0][0].n) || 0;
       /* ⚠ 上面 Promise.all 只有 2 项：r[0] 是总数、r[1] 是文档列表。
@@ -3569,20 +3609,46 @@
         return null;
       }
 
-      /* 缓存里没有的，直接问思源 */
-      var sumP = edited.map(function(d){
+      /* 先查缓存；没命中的逐个问思源，但限制并发。
+
+         ⚠ getBlocksWordCount 返回的是「传进去的 id 的**合计**」，
+         不是按 id 分开的 map（实测传两个 id 回来还是同一个数）。
+         所以只能一次一个 id，靠限制并发来控制压力。 */
+      var wcMap = {};
+      var needDocs = [];
+      edited.forEach(function(d){
         var hit = cachedWc(d);
-        if (hit != null) return Promise.resolve(hit);
-        return syPost("/api/block/getBlocksWordCount", { ids: [d.id] })
-          .then(function(st){
-            if (st && st.stat) {
-              if (typeof st.stat.wordCount === "number") return st.stat.wordCount;
-              if (typeof st.stat.runeCount === "number") return st.stat.runeCount;
-            }
-            return 0;
-          })
-          .catch(function(){ return 0; });
+        if (hit != null) wcMap[d.id] = hit;
+        else if (d.id) needDocs.push(d);
       });
+
+      var CONCURRENCY = 4;
+      var sumP = (function(){
+        var idx = 0;
+        function worker(){
+          if (idx >= needDocs.length) return Promise.resolve();
+          var d = needDocs[idx++];
+          return syPost("/api/block/getBlocksWordCount", { ids: [d.id] })
+            .then(function(res2){
+              /* ⚠ syPost 已经把 j.data 剥出来了，
+                 这里拿到的就是 { stat: {...} }，不要再 .data。 */
+              var st = res2 && res2.stat;
+              var n = 0;
+              if (st) {
+                if (typeof st.wordCount === "number") n = st.wordCount;
+                else if (typeof st.runeCount === "number") n = st.runeCount;
+              }
+              wcMap[d.id] = n;
+            })
+            .catch(function(){ if (wcMap[d.id] == null) wcMap[d.id] = 0; })
+            .then(worker);
+        }
+        var runners = [];
+        for (var i = 0; i < Math.min(CONCURRENCY, needDocs.length); i++) runners.push(worker());
+        return Promise.all(runners).then(function(){
+          return edited.map(function(d){ return wcMap[d.id] != null ? wcMap[d.id] : 0; });
+        });
+      })();
 
       /* 全库总字数：把缓存里所有文档的字数加起来。
          ⚠ 缓存里同一文档可能有两条（id 和 id@updated），
@@ -3605,17 +3671,22 @@
         return t;
       });
 
-      return Promise.all([Promise.all(sumP), totalP]).then(function(rs){
+      return Promise.all([sumP, totalP]).then(function(rs){
         var wcs = rs[0], totalWc = rs[1];
 
         /* 把正文长度挂到每篇文档上 */
         edited.forEach(function(d, i){ d.wc = wcs[i] || 0; });
 
+        /* 编辑量太少的文档不参与统计：
+           只改了几个字、或者只是打开看了一眼，不该进榜单。 */
+        var MIN_WC = 100;
+        var counted = edited.filter(function(d){ return (d.wc || 0) >= MIN_WC; });
+
         /* 按字数从多到少，只留最大的那篇 */
-        var sorted = edited.slice().sort(function(a2, b2){ return (b2.wc || 0) - (a2.wc || 0); });
+        var sorted = counted.slice().sort(function(a2, b2){ return (b2.wc || 0) - (a2.wc || 0); });
         var top = sorted[0];
         var todayWc = 0;
-        edited.forEach(function(d){ todayWc += d.wc || 0; });
+        counted.forEach(function(d){ todayWc += d.wc || 0; });
 
         var h = '<div class="grid2">'
           + '<div><b>' + fmtNum(docs) + '</b><span>总文档</span></div>'
@@ -3632,13 +3703,17 @@
             + '<span class="docTopWc">' + fmtWc(top.wc) + ' 字</span>'
             + '</div></div>';
         } else {
-          h += '<div class="docEmpty">今天还没有编辑文档</div>';
+          h += '<div class="docEmpty">' +
+            (edited.length ? '今天的编辑量都不到 ' + MIN_WC + ' 字' : '今天还没有编辑文档') +
+            '</div>';
         }
         h += '</div>';
 
         /* 完整版：文档名加粗、字数右对齐、带上编辑时间 */
         var detail = '<div class="docDetail">';
-        detail += '<div class="docDetailHead">今天编辑 ' + edited.length + ' 篇 · 共 ' + fmtWc(todayWc) + ' 字</div>';
+        detail += '<div class="docDetailHead">今天编辑 ' + counted.length + ' 篇（≥' + MIN_WC + ' 字） · 共 ' + fmtWc(todayWc) + ' 字' +
+          (edited.length > counted.length ? '　·　另有 ' + (edited.length - counted.length) + ' 篇编辑量不足未计入' : '') +
+          '</div>';
         if (sorted.length) {
           detail += '<div class="docList">' + sorted.map(function(d){
             var n = String(d.content || "").replace(/<[^>]+>/g, "").trim() || "（无标题）";
