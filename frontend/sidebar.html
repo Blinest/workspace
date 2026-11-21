@@ -8169,20 +8169,22 @@
             /* 主动关闭：浮层开着、光标不在浮层里、也不在侧边栏卡片上
                → 不管之前收到过什么事件，都该关掉。
                这条判据能兜住"向右穿过浮层再离开"这种事件漏传的情况。 */
-            if (!r.ptrIn && curCard) {
-              /* ⚠ 只用「最后位置在不在卡片上」，不要看时间新鲜度 ——
-                 鼠标停在卡片上不动时不会产生 mousemove，
-                 按"500ms 内才算数"会把正常停留误判成离开，
-                 结果是浮层刚弹出就被关掉（看起来"浮层根本不出现"）。 */
-              var mx = window.__lastMouseX, my = window.__lastMouseY;
-              var onCard = false;
-              if (mx != null && my != null) {
-                try { onCard = (cardUnder(mx, my) === curCard); } catch(eC){}
-              }
-              /* 刚弹出的 800ms 内先不主动关，等事件走完 */
-              var young = window.__pvShownAt && (Date.now() - window.__pvShownAt < 800);
-              if (!onCard && !young) {
-                doHide();
+            /* 只在「鼠标确实已经不在卡片上」时才主动关。
+
+               怎么确认"确实不在"：
+                 · 侧边栏最近 1 秒内收到过 mousemove（说明鼠标还在侧边栏里）
+                 且 那个位置不在 curCard 上 → 真的移开了，关。
+               __lastMouse 一旦超过 1 秒没更新，说明鼠标早已离开侧边栏
+               （进了浮层或去了别处），那个坐标是冻结的旧值，不可信 ——
+               这种情况交给浮层的 preview-pointer(false) 来关。 */
+            if (curCard && !r.ptrIn) {
+              var mt = window.__lastMouseAt || 0;
+              var freshMove = mt && (Date.now() - mt < 1000);
+              if (freshMove) {
+                var mx2 = window.__lastMouseX, my2 = window.__lastMouseY;
+                var onCard2 = false;
+                try { onCard2 = (cardUnder(mx2, my2) === curCard); } catch(eC){}
+                if (!onCard2) doHide();
               }
             }
           }
@@ -8322,13 +8324,15 @@
                 window.__ptrInsideAt = Date.now();   /* 心跳时间 */
                 hideTimer && clearTimeout(hideTimer), hideTimer = null;
               } else {
-                /* ⚠ 立即作废，不要延迟。
-                   以前这里等 250ms，加上心跳 400ms、轮询 60ms，
-                   叠加起来鼠标移出后要 2-3 秒才隐藏。 */
+                /* 浮层说「光标走了」→ 作废标记，然后走 scheduleHide 关闭。
+                   不在这里直接 doHide()：浮层刚建好时可能先发一次 false，
+                   直接关会把刚弹出的浮层立刻打掉（表现为"浮层不出现"）。 */
                 if (ptrLeaveTimer) { clearTimeout(ptrLeaveTimer); ptrLeaveTimer = null; }
                 window.__pointerInPreview = false;
                 window.__ptrInsideAt = 0;
                 window.__ptrPhysInside = false;
+                window.__ptrLeft = true;
+                scheduleHide();
               }
             });
             return true;

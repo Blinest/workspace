@@ -1075,7 +1075,12 @@
       lastBeat = now;
       reportPointer(true);
     }, true);
+    /* 页面刚加载的 300ms 内不接受"离开"：
+       新文档创建时浏览器会走一遍 mouseleave 流程，
+       那一次 false 是假的，发出去会把刚弹出的浮层立刻关掉。 */
+    var loadedAt = Date.now();
     function leaveNow(){
+      if (Date.now() - loadedAt < 300) return;
       if (wasIn) { wasIn = false; reportPointer(false); }
     }
     document.addEventListener("mouseout", function(ev){
