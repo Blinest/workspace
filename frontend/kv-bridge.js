@@ -260,6 +260,8 @@
   /* 暴露给设置页显示状态 */
   window.__kv = {
     shim: shim,
+    /* 数据就绪的 Promise，业务脚本可以 .then() 等它 */
+    ready: null,
     isReady: function () { return ready; },
     pending: function () { return Object.keys(queue).length; },
     flushNow: function () {
@@ -274,5 +276,6 @@
        那时读到的是空对象 —— 但它们都是"读不到就用默认值"，
        等 kv-ready 到了再重绘一次即可。
        为减少这个窗口期，boot() 在脚本最前面就发起。 */
-  boot();
+  var _bootP = boot();
+  if (window.__kv) window.__kv.ready = _bootP;
 })();

@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.7.6 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.7.7 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -101,6 +101,13 @@ html, body { margin: 0; padding: 0; }
 /* 滚动条 */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* 状态行：紧凑一行，和"说明"区分开 */
+.lg-stat{
+  margin:6px 0 0; font-size:10.5px; line-height:1.5; color:#a39c8e;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.lg-stat:empty{ display:none; }
 
 /* ===== 拉取选择框（在主界面弹） ===== */
 .pullAskMask{
@@ -1482,7 +1489,6 @@ html, body { margin: 0; padding: 0; }
 
           <div class="dshell-card">
             <h2 class="dshell-sub" style="margin:0 0 4px">思源笔记连接</h2>
-            <p class="lg-note" style="margin:0 0 10px">本机的思源内核。工作台从它读文档、写待办。</p>
             <div class="lg-field">
               <label>API 地址</label>
               <input id="apiBase" class="dshell-input" placeholder="http://127.0.0.1:6806" />
@@ -1500,21 +1506,16 @@ html, body { margin: 0; padding: 0; }
                 <input id="pushRoot" class="dshell-input" placeholder="/日常记录/待办" style="flex:1 1 auto" />
               </div>
             </div>
-            <p class="lg-note" style="margin:6px 0 0">
-              待办文档推到哪个笔记本、哪个路径下。默认「个人 / 日常记录 / 待办」。改完自动保存，下次推送生效。
-            </p>
             <div style="height:12px"></div>
             <div class="lg-actions">
               <button id="btnTest" class="dshell-btn dshell-btnGhost">测试连接</button>
               <span id="testResult" class="lg-hint">填写后自动保存</span>
             </div>
             <div class="dshell-divider"></div>
-            <p class="lg-note">令牌只保存在本机 localStorage，不上传、不写入文件。连接思源后，窗口自动抽取文档 / 标签 / 标题构建图谱，并用 AI 生成今日待办。</p>
           </div>
 
           <div class="dshell-card">
             <h2 class="dshell-sub" style="margin:0 0 4px">AI 待办引擎</h2>
-            <p class="lg-note" style="margin:0 0 10px">「AI 生成今日待办」会读取周报里正在推进的事，拆成今天一天能做完的待办。留空则不可用。</p>
             <div class="lg-field">
               <label>接口地址（OpenAI 兼容 /chat/completions）</label>
               <input id="aiBase" class="dshell-input" placeholder="https://api.example.com/v1/chat/completions" />
@@ -1533,7 +1534,6 @@ html, body { margin: 0; padding: 0; }
 
           <div class="dshell-card">
             <h2 class="dshell-sub" style="margin:0 0 4px">周报数据源</h2>
-            <p class="lg-note" style="margin:0 0 10px">留空则沿用上面的本机思源。要读服务器上的笔记，填公网地址与那台思源的令牌；「笔记 AI 总结」和「番茄钟周报」都会改走这里。</p>
             <div class="lg-field">
               <label>思源地址（服务器）</label>
               <input id="wsBase" class="dshell-input" placeholder="http://公网IP:6806" />
@@ -1552,9 +1552,6 @@ html, body { margin: 0; padding: 0; }
 
           <div class="dshell-card">
             <h2 class="dshell-sub" style="margin:0 0 4px">同步</h2>
-            <p class="lg-note" style="margin:0 0 10px">
-              本地数据一改动就自动推到「本地思源 + 云端思源」。拉取按固定频率查新，本地查得勤一些，云端慢一些（云端接口慢、也怕被打）。
-            </p>
 
             <div class="lg-field">
               <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
@@ -1591,7 +1588,7 @@ html, body { margin: 0; padding: 0; }
               </select>
             </div>
 
-            <p class="lg-note" id="syncState" style="margin:8px 0 0">—</p>
+            <p class="lg-stat" id="syncState"></p>
             <div style="height:10px"></div>
             <div class="lg-actions">
               <button id="syncPullNow" class="dshell-btn dshell-btnGhost">立即拉取</button>
@@ -1606,7 +1603,6 @@ html, body { margin: 0; padding: 0; }
 
           <div class="dshell-card">
             <h2 class="dshell-sub" style="margin:0 0 4px">侧边栏</h2>
-            <p class="lg-note" style="margin:0 0 10px">全局快捷键用于随时呼出 / 收起侧边栏。点输入框后直接按下新的组合键即可。</p>
             <div class="lg-field">
               <label>呼出快捷键</label>
               <input id="hkInput" class="dshell-input" readonly
@@ -1619,9 +1615,6 @@ html, body { margin: 0; padding: 0; }
                 <span>占住屏幕边缘（其他窗口最大化时自动避开侧边栏）</span>
               </label>
             </div>
-            <p class="lg-note" style="margin:6px 0 0">
-              开启后侧边栏会像任务栏一样占一条屏幕边缘。只对「最大化」和「贴边对齐」的窗口生效，普通窗口不会自动移动。
-            </p>
             <div style="height:12px"></div>
             <div class="lg-field">
               <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
@@ -1629,9 +1622,6 @@ html, body { margin: 0; padding: 0; }
                 <span>启用右键（主界面和侧边栏）</span>
               </label>
             </div>
-            <p class="lg-note" style="margin:6px 0 0">
-              默认关闭。开启后，在侧边栏空白处右键会打开本页；主界面右键使用浏览器默认菜单。输入框内的右键始终可用。
-            </p>
             <div style="height:12px"></div>
             <div class="lg-actions">
 
@@ -1641,30 +1631,20 @@ html, body { margin: 0; padding: 0; }
 
           <div class="dshell-card">
             <h2 class="dshell-sub" style="margin:0 0 4px">本地数据库</h2>
-            <p class="lg-note" style="margin:0 0 10px">
-              这个目录里有：<code>worktable.db</code>（待办快照和缓存）、<code>settings.json</code>（设置）、<code>backup\</code>（备份）。
-              出问题时可以直接用备份覆盖回去。
-            </p>
             <div class="lg-field">
               <label>数据目录</label>
               <input id="kvPath" class="dshell-input" readonly style="cursor:default" />
             </div>
-            <p class="lg-note" id="kvStat" style="margin:6px 0 0">—</p>
+            <p class="lg-stat" id="kvStat"></p>
             <div style="height:10px"></div>
             <div class="lg-actions">
               <button id="kvBackup" class="dshell-btn">立即备份</button>
               <span id="kvResult" class="lg-hint"></span>
             </div>
-            <p class="lg-note" style="margin:8px 0 0">
-              备份存在数据库目录下的 <code>backup\日期时间\</code>（含 worktable.db + settings.json），自动保留最近 10 份。
-            </p>
           </div>
 
           <div class="dshell-card">
             <h2 class="dshell-sub" style="margin:0 0 4px">拓展服务</h2>
-            <p class="lg-note" style="margin:0 0 10px">
-              发票 PDF 解析（含 OCR）跑在独立服务器上，不随本软件分发。填好地址后，「发票管家 → 导入发票」就能把上传的 PDF 解析成表格。留空表示用本机 127.0.0.1:3923。
-            </p>
             <div class="lg-field">
               <label>发票解析服务地址</label>
               <input id="svcInvoice" class="dshell-input" placeholder="http://服务器IP:3923" />
@@ -1678,7 +1658,6 @@ html, body { margin: 0; padding: 0; }
 
           <div class="dshell-card">
             <h2 class="dshell-sub" style="margin:0 0 4px">全部快捷键</h2>
-            <p class="lg-note" style="margin:0 0 10px">只读，方便随时查。呼出快捷键可以在上面改。</p>
             <div id="hkList" style="display:flex;flex-direction:column;gap:6px;font-size:12px"></div>
           </div>
 
@@ -1694,7 +1673,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.6</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.7</span>
   </div>
 </div>
 
@@ -1726,9 +1705,10 @@ window.DSW_CONFIG={siyuanBase:"http://127.0.0.1:6806",siyuanToken:"",aiBase:"htt
             if (h("apiToken")) h("apiToken").value = o.token;
             if (h("apiBase")) h("apiBase").value = b.settings.base;
             try { localStorage.setItem(te, JSON.stringify(b.settings)); } catch(e3){}
-            se();
           }
-        }).catch(function(){});
+          _cfgLoading = false;
+          se();
+        }).catch(function(){ _cfgLoading = false; se(); });
       }
     } catch(eK){}
   }
@@ -1753,7 +1733,26 @@ window.DSW_CONFIG={siyuanBase:"http://127.0.0.1:6806",siyuanToken:"",aiBase:"htt
   b.settings.aiKey   = keep("aiKey",    b.settings.aiKey);
   try{ localStorage.setItem(te, JSON.stringify(b.settings)); }catch(e){}
   se();
-}function se(){const t=h("setupBar");t&&(t.style.display=b.settings.token?"none":"flex")}function ae(){document.querySelectorAll("#tabs .dshell-tab").forEach(e=>e.classList.toggle("dshell-tabOn",e.dataset.pane==="settings")),document.querySelectorAll(".lg-pane").forEach(e=>e.classList.toggle("lg-on",e.id==="pane-settings"));const t=h("apiToken");if(t){t.focus();try{t.select()}catch{}}}function Ge(){return b.settings.base.replace(/\/+$/,"")}async function _(t,e){if(!b.settings.token)throw new Error("还没填思源 API 令牌");const n=await fetch(Ge()+t,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Token "+b.settings.token},body:JSON.stringify(e)});if(!n.ok)throw new Error("HTTP "+n.status);const s=await n.json();if(s&&s.code!==0)throw new Error(s.msg||"思源返回错误");return s&&s.data}async function ht(t){const e=[];let n=0,s=200;for(;;){const a=await _("/api/query/sql",{stmt:t+" LIMIT "+s+" OFFSET "+n});if(!a||!a.length||(e.push(...a),a.length<s))break;n+=s}return e}async function Ve(){const t=await _("/api/query/sql",{stmt:"SELECT id FROM blocks WHERE type='d' LIMIT 1"});return Array.isArray(t)}async function Je(){b.notebooks={};try{const s=await _("/api/notebook/lsNotebooks",{});(s&&s.notebooks||[]).forEach(a=>{a&&a.id&&(b.notebooks[a.id]=(a.name||"").trim()||"未命名笔记本")})}catch{}const t=await ht("SELECT id, box, content, hpath, updated FROM blocks WHERE type='d' AND box!=''");b.docs=t.map(s=>({id:s.id,title:(s.content||"").trim()||(s.hpath||"").split("/").filter(Boolean).pop()||"未命名文档",notebook:s.box||"",updated:Number(s.updated)||0}));const e=await ht("SELECT root_id, content, updated FROM blocks WHERE type='t' AND box!=''");b.tags={},b.docTags={},e.forEach(s=>{if(!s.root_id)return;const a=(s.content||"").replace(/^#+/,"").trim();a&&(b.tags[a]||(b.tags[a]=new Set),b.tags[a].add(s.root_id),b.docTags[s.root_id]||(b.docTags[s.root_id]=new Set),b.docTags[s.root_id].add(a))});const n=await ht("SELECT root_id, content, updated FROM blocks WHERE type='h' AND box!=''");b.heads=n.map(s=>({text:(s.content||"").replace(/^#+\s*/,"").trim(),docId:s.root_id,updated:Number(s.updated)||0})).filter(s=>s.text&&s.docId&&s.text.length<=14),b.headsByDoc={},b.heads.forEach(s=>{(b.headsByDoc[s.docId]=b.headsByDoc[s.docId]||[]).push(s.text)}),b.loaded=!0;try{const s=await ht("SELECT sum(length(content)) AS c FROM blocks");b.totalWords=s&&s[0]&&Number(s[0].c)||0}catch{b.totalWords=0}}function Ye(){const t={};Object.keys(b.tags).forEach(n=>{t[n]={name:n,docs:new Set(b.tags[n]),kind:"tag"}}),b.heads.forEach(n=>{t[n.text]||(t[n.text]={name:n.text,docs:new Set,kind:"heading"}),t[n.text].docs.add(n.docId)});const e=Object.values(t).map(n=>{let s=0;return n.docs.forEach(a=>{const o=b.docs.find(r=>r.id===a);o&&o.updated>s&&(s=o.updated)}),n.cov=n.docs.size,n.recency=s,n});e.sort((n,s)=>s.cov-n.cov||s.recency-n.recency),b.concepts=e.filter(n=>n.cov>0)}function hs(){h("statsGrid").innerHTML=[kt("文档",b.docs.length),kt("主题",b.concepts.length),kt("标签",Object.keys(b.tags).length),kt("笔记本",Object.keys(b.notebooks).length)].join("")}function kt(t,e){return`<div class="dshell-stat"><div class="dshell-statLabel">${t}</div><div class="dshell-statValue">${e}</div></div>`}function fs(){const t=b.concepts.slice(0,40),e=Math.max(1,...t.map(n=>n.cov));h("topicList").innerHTML=t.map(n=>{const s=Math.round(n.cov/e*100),a=n.cov>=3?"lg-hot":"";return`<div class="lg-topicRow"><span class="lg-topicName" title="${k(n.name)}">${k(n.name)}</span><span class="lg-bar"><i class="${a}" style="width:${s}%"></i></span><span class="lg-count">${n.cov} 篇</span></div>`}).join("")||'<div class="lg-hint">暂无主题</div>'}function ms(){const t={};b.docs.forEach(s=>{const a=b.notebooks[s.notebook]||"未分类";t[a]=(t[a]||0)+1});const e=Object.entries(t).sort((s,a)=>a[1]-s[1]),n=Math.max(1,...e.map(s=>s[1]));h("domainList").innerHTML=e.map(([s,a])=>`<div class="lg-topicRow"><span class="lg-topicName" title="${k(s)}">${k(s)}</span><span class="lg-bar"><i style="width:${Math.round(a/n*100)}%"></i></span><span class="lg-count">${a} 篇</span></div>`).join("")||'<div class="lg-hint">暂无数据</div>'}const oe="dsh.worktable.learninggraph.matrix.v1",re=[{q:"iu",name:"重要 · 紧急",short:"重要紧急",hint:"立即做",color:"#e05252",tint:"rgba(224,82,82,.11)"},{q:"in",name:"重要 · 不紧急",short:"重要不紧急",hint:"排期做",color:"#d9a015",tint:"rgba(217,160,21,.10)"},{q:"uu",name:"紧急 · 不重要",short:"紧急不重要",hint:"少做/委派",color:"#e8863a",tint:"rgba(232,134,58,.11)"},{q:"un",name:"不重要 · 不紧急",short:"不重要不紧急",hint:"延后/删",color:"#4caf6e",tint:"rgba(76,175,110,.10)"}];let D=[];const Qe={};let tt={};function Ze(){try{const t=JSON.parse(localStorage.getItem(oe));return t&&typeof t=="object"?t:{}}catch{return{}}}function Dt(){try{localStorage.setItem(oe,JSON.stringify(tt))}catch{}}let St=null;function tn(t){const e=(t.name||"").replace(/[（(][^)]*[)）]/g," ");let n=e;const s=e.indexOf("：");s>=0&&(n=e.slice(s+1));const a=n.split(/[/、，,;；→]+/).map(o=>o.trim()).filter(o=>o.length>=2);return(a.length>=2?a:[]).map(o=>({text:o,done:!1}))}function en(t){if(SNAPSHOT_STEPS&&SNAPSHOT_STEPS[t.name])return SNAPSHOT_STEPS[t.name].map(e=>({text:e,done:!1}));if(t&&Array.isArray(t.steps)){const e=t.steps.map(n=>({text:String(n||"").trim(),done:!1})).filter(n=>n.text);if(e.length)return e}return tn(t)}function nn(t,e){const n=String(t||"")+" "+String(e||"");return/面试|高频|必刷|手撕|截止|联调|交付|紧急|上线|发布|deadline|今日|今天/i.test(n)?"iu":/阶段\s*5|领域拓展|强化学习|探索|可选|兴趣|长期|日后|趣味/i.test(n)?"un":"in"}function ie(t){const e=t.subs.length,n=t.subs.filter(r=>r.done).length,s=e?Math.round(n/e*100):0,a=e>0&&n===e,o=t.subs.map((r,c)=>`<div class="lg-subrow${r.done?" lg-sub-done":""}">
+}var _cfgLoading = true;   /* 首次从 SQLite 补齐之前，先不显示"未连接" */
+function se(){
+  var t = h("setupBar");
+  if (!t) return;
+  /* 有令牌 → 隐藏 */
+  if (b.settings.token) { t.style.display = "none"; return; }
+  /* 还在加载 → 先不显示，等数据来 */
+  if (_cfgLoading) { t.style.display = "none"; return; }
+  /* 确定没有令牌 → 显示提示 */
+  t.style.display = "flex";
+}
+/* 数据就绪后重算一次 */
+try {
+  window.addEventListener("kv-ready", function(){
+    _cfgLoading = false;
+    try { Xe(); } catch(e){}
+  });
+  /* 兜底：2 秒后无论有没有 kv-ready 都当加载完 */
+  setTimeout(function(){ _cfgLoading = false; try { se(); } catch(e){} }, 2000);
+} catch(e){}function ae(){document.querySelectorAll("#tabs .dshell-tab").forEach(e=>e.classList.toggle("dshell-tabOn",e.dataset.pane==="settings")),document.querySelectorAll(".lg-pane").forEach(e=>e.classList.toggle("lg-on",e.id==="pane-settings"));const t=h("apiToken");if(t){t.focus();try{t.select()}catch{}}}function Ge(){return b.settings.base.replace(/\/+$/,"")}async function _(t,e){if(!b.settings.token)throw new Error("还没填思源 API 令牌");const n=await fetch(Ge()+t,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Token "+b.settings.token},body:JSON.stringify(e)});if(!n.ok)throw new Error("HTTP "+n.status);const s=await n.json();if(s&&s.code!==0)throw new Error(s.msg||"思源返回错误");return s&&s.data}async function ht(t){const e=[];let n=0,s=200;for(;;){const a=await _("/api/query/sql",{stmt:t+" LIMIT "+s+" OFFSET "+n});if(!a||!a.length||(e.push(...a),a.length<s))break;n+=s}return e}async function Ve(){const t=await _("/api/query/sql",{stmt:"SELECT id FROM blocks WHERE type='d' LIMIT 1"});return Array.isArray(t)}async function Je(){b.notebooks={};try{const s=await _("/api/notebook/lsNotebooks",{});(s&&s.notebooks||[]).forEach(a=>{a&&a.id&&(b.notebooks[a.id]=(a.name||"").trim()||"未命名笔记本")})}catch{}const t=await ht("SELECT id, box, content, hpath, updated FROM blocks WHERE type='d' AND box!=''");b.docs=t.map(s=>({id:s.id,title:(s.content||"").trim()||(s.hpath||"").split("/").filter(Boolean).pop()||"未命名文档",notebook:s.box||"",updated:Number(s.updated)||0}));const e=await ht("SELECT root_id, content, updated FROM blocks WHERE type='t' AND box!=''");b.tags={},b.docTags={},e.forEach(s=>{if(!s.root_id)return;const a=(s.content||"").replace(/^#+/,"").trim();a&&(b.tags[a]||(b.tags[a]=new Set),b.tags[a].add(s.root_id),b.docTags[s.root_id]||(b.docTags[s.root_id]=new Set),b.docTags[s.root_id].add(a))});const n=await ht("SELECT root_id, content, updated FROM blocks WHERE type='h' AND box!=''");b.heads=n.map(s=>({text:(s.content||"").replace(/^#+\s*/,"").trim(),docId:s.root_id,updated:Number(s.updated)||0})).filter(s=>s.text&&s.docId&&s.text.length<=14),b.headsByDoc={},b.heads.forEach(s=>{(b.headsByDoc[s.docId]=b.headsByDoc[s.docId]||[]).push(s.text)}),b.loaded=!0;try{const s=await ht("SELECT sum(length(content)) AS c FROM blocks");b.totalWords=s&&s[0]&&Number(s[0].c)||0}catch{b.totalWords=0}}function Ye(){const t={};Object.keys(b.tags).forEach(n=>{t[n]={name:n,docs:new Set(b.tags[n]),kind:"tag"}}),b.heads.forEach(n=>{t[n.text]||(t[n.text]={name:n.text,docs:new Set,kind:"heading"}),t[n.text].docs.add(n.docId)});const e=Object.values(t).map(n=>{let s=0;return n.docs.forEach(a=>{const o=b.docs.find(r=>r.id===a);o&&o.updated>s&&(s=o.updated)}),n.cov=n.docs.size,n.recency=s,n});e.sort((n,s)=>s.cov-n.cov||s.recency-n.recency),b.concepts=e.filter(n=>n.cov>0)}function hs(){h("statsGrid").innerHTML=[kt("文档",b.docs.length),kt("主题",b.concepts.length),kt("标签",Object.keys(b.tags).length),kt("笔记本",Object.keys(b.notebooks).length)].join("")}function kt(t,e){return`<div class="dshell-stat"><div class="dshell-statLabel">${t}</div><div class="dshell-statValue">${e}</div></div>`}function fs(){const t=b.concepts.slice(0,40),e=Math.max(1,...t.map(n=>n.cov));h("topicList").innerHTML=t.map(n=>{const s=Math.round(n.cov/e*100),a=n.cov>=3?"lg-hot":"";return`<div class="lg-topicRow"><span class="lg-topicName" title="${k(n.name)}">${k(n.name)}</span><span class="lg-bar"><i class="${a}" style="width:${s}%"></i></span><span class="lg-count">${n.cov} 篇</span></div>`}).join("")||'<div class="lg-hint">暂无主题</div>'}function ms(){const t={};b.docs.forEach(s=>{const a=b.notebooks[s.notebook]||"未分类";t[a]=(t[a]||0)+1});const e=Object.entries(t).sort((s,a)=>a[1]-s[1]),n=Math.max(1,...e.map(s=>s[1]));h("domainList").innerHTML=e.map(([s,a])=>`<div class="lg-topicRow"><span class="lg-topicName" title="${k(s)}">${k(s)}</span><span class="lg-bar"><i style="width:${Math.round(a/n*100)}%"></i></span><span class="lg-count">${a} 篇</span></div>`).join("")||'<div class="lg-hint">暂无数据</div>'}const oe="dsh.worktable.learninggraph.matrix.v1",re=[{q:"iu",name:"重要 · 紧急",short:"重要紧急",hint:"立即做",color:"#e05252",tint:"rgba(224,82,82,.11)"},{q:"in",name:"重要 · 不紧急",short:"重要不紧急",hint:"排期做",color:"#d9a015",tint:"rgba(217,160,21,.10)"},{q:"uu",name:"紧急 · 不重要",short:"紧急不重要",hint:"少做/委派",color:"#e8863a",tint:"rgba(232,134,58,.11)"},{q:"un",name:"不重要 · 不紧急",short:"不重要不紧急",hint:"延后/删",color:"#4caf6e",tint:"rgba(76,175,110,.10)"}];let D=[];const Qe={};let tt={};function Ze(){try{const t=JSON.parse(localStorage.getItem(oe));return t&&typeof t=="object"?t:{}}catch{return{}}}function Dt(){try{localStorage.setItem(oe,JSON.stringify(tt))}catch{}}let St=null;function tn(t){const e=(t.name||"").replace(/[（(][^)]*[)）]/g," ");let n=e;const s=e.indexOf("：");s>=0&&(n=e.slice(s+1));const a=n.split(/[/、，,;；→]+/).map(o=>o.trim()).filter(o=>o.length>=2);return(a.length>=2?a:[]).map(o=>({text:o,done:!1}))}function en(t){if(SNAPSHOT_STEPS&&SNAPSHOT_STEPS[t.name])return SNAPSHOT_STEPS[t.name].map(e=>({text:e,done:!1}));if(t&&Array.isArray(t.steps)){const e=t.steps.map(n=>({text:String(n||"").trim(),done:!1})).filter(n=>n.text);if(e.length)return e}return tn(t)}function nn(t,e){const n=String(t||"")+" "+String(e||"");return/面试|高频|必刷|手撕|截止|联调|交付|紧急|上线|发布|deadline|今日|今天/i.test(n)?"iu":/阶段\s*5|领域拓展|强化学习|探索|可选|兴趣|长期|日后|趣味/i.test(n)?"un":"in"}function ie(t){const e=t.subs.length,n=t.subs.filter(r=>r.done).length,s=e?Math.round(n/e*100):0,a=e>0&&n===e,o=t.subs.map((r,c)=>`<div class="lg-subrow${r.done?" lg-sub-done":""}">
         <label class="lg-chk"><input type="checkbox" data-act="sub" data-idx="${c}"${r.done?" checked":""}><span></span></label>
         <span class="lg-subText">${k(r.text)}</span>
         ${(()=>{const p=r.done?100:(Number(r.pct)||0);const cl=p>=100?"full":(p>=60?"high":(p>=30?"mid":"low"));return p>0&&!r.done?`<button class="lg-stepPct ${cl}" data-act="steppct" data-idx="${c}" title="这一步已完成 ${p}%，点一下调整">${p}%</button>`:`<button class="lg-stepPct none" data-act="steppct" data-idx="${c}" title="标记这一步做了多少（用于部分计分）">%</button>`;})()}
