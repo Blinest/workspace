@@ -6050,23 +6050,50 @@
       var wbSnap = readSnapshot();
       if (wbSnap && Array.isArray(wbSnap.items) && wbSnap.items.length) {
         workbench = {
-          updated: msToStamp(wbSnap.at || wbSnap.forcePush || 0),
+          /* 用一个极早的时间戳：保证它在择优时永远比不过任何文档。
+             快照只用来补「文档里完全没有」的条目。 */
+          updated: "2000-01-01 00:00:00",
           items: wbSnap.items
         };
       }
     } catch(eWb){}
 
-    /* 串行读取：两个源同时打可能触发并发闸门导致其中一个被丢 */
+    /* 串行读取：两个源同时打可能触发并发闸门导致其中一个被丢。
+       ⚠ 本地必须配了令牌才拉；没配就别装作"拉取完成"。 */
+    if (!lc.token && !rc.token) {
+      btn.disabled = false; btn.textContent = old;
+      todoHint("思源未配置：先在「设置」填地址和令牌", "#b4453a");
+      return Promise.resolve();
+    }
+    var localErr = null;
     var localDocs = [], cloudDocs = [];
     return (lc.token
       ? fetchSideDocs({ base: lc.base, token: lc.token, nbName: lc.nbName, rootPath: lc.rootPath })
           .then(function(r){ localDocs = r || []; })
+          .catch(function(e){ localErr = e; localDocs = []; })
       : Promise.resolve()
     ).then(function(){
+      /* ⚠ 云端的目录要和推送时一致。
+         以前这里写死 rootPath:""（读整个笔记本顶层），
+         推送却用 pushPathCfg() 的目录 —— 两边对不上，
+         推上去的文档拉不回来。 */
+      var cpp = pushPathCfg();
       return rc.token
-        ? fetchSideDocs({ base: rc.base, token: rc.token, nbName: rc.nbName || REMOTE_NB_NAME, rootPath: "" })
-            .then(function(r){ cloudDocs = r || []; })
+        ? fetchSideDocs({
+            base: rc.base, token: rc.token,
+            nbName: rc.nbName || REMOTE_NB_NAME,
+            rootPath: cpp.root
+          }).then(function(r){ cloudDocs = r || []; }).catch(function(){ cloudDocs = []; })
         : Promise.resolve();
+    }).then(function(){
+      /* 本地读失败（令牌失效/思源没开）要如实报，不能静默显示完成 */
+      if (localErr) {
+        var m = String((localErr && localErr.message) || localErr);
+        btn.disabled = false; btn.textContent = old;
+        todoHint("拉取失败：" + m, "#b4453a");
+        throw localErr;
+      }
+      return null;
     }).then(function(){
       /* 按项目名建立索引 */
       function idxByProject(list){
@@ -6133,7 +6160,11 @@
             var hit = byName[it.name];
             /* 工作台是权威来源：只要它比当前胜出的那份新，就用它的
                （stampMs 统一折算成毫秒，避免 14 位文档时间 vs 13 位毫秒比较失真） */
-            if (!hit || stampMs(workbench.updated) > stampMs(hit.upd)) {
+            /* ⚠ 只在「文档里没有这条任务」时才用快照补。
+               同名任务一律以文档为准 —— 快照的 at 每次改动都刷新，
+               永远比文档新，让它参与择优的话，
+               用户手动整理的文档永远拉不回来。 */
+            if (!hit) {
               addTask(it, "工作台", workbench.updated);
             }
           });
