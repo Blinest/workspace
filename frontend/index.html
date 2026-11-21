@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.6.6 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.7.0 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -102,6 +102,44 @@ html, body { margin: 0; padding: 0; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
 
+/* ===== 拉取选择框（在主界面弹） ===== */
+.pullAskMask{
+  position:fixed; inset:0; z-index:9000;
+  background:rgba(40,38,32,.28);
+  display:flex; align-items:center; justify-content:center;
+  backdrop-filter:blur(2px);
+}
+.pullAskCard{
+  width:400px; max-width:calc(100vw - 40px);
+  background:#fffdf7; border:1px solid #e4ddc9; border-radius:12px;
+  box-shadow:0 12px 40px rgba(60,55,40,.18);
+  padding:18px 18px 14px;
+}
+.pullAskTitle{ font-size:14.5px; font-weight:600; color:#1B365D; margin-bottom:6px; }
+.pullAskDesc{ font-size:11.5px; line-height:1.6; color:#8a8478; margin-bottom:12px; }
+.pullAskDiff{
+  font-size:11px; line-height:1.55; color:#7a6f5c;
+  background:#f6f4ec; border-radius:7px; padding:7px 9px; margin-bottom:12px;
+}
+.paBtn{
+  display:flex; justify-content:space-between; align-items:center; gap:10px;
+  width:100%; box-sizing:border-box; padding:11px 13px; margin-bottom:8px;
+  border:1px solid #dcd5c2; border-radius:9px; background:#fffefb;
+  font:13px/1.4 inherit; font-family:inherit; color:#35322c;
+  cursor:pointer; text-align:left; transition:background .14s, border-color .14s;
+}
+.paBtn:hover{ background:#f4f8f2; border-color:#b9cdb0; }
+.paBtnNm{ font-weight:600; }
+.paBtnTime{ font-size:10.5px; color:#9a9384; }
+.paWb{ font-size:10.5px; color:#9a9384; margin:4px 0 12px; }
+.paCancel{
+  width:100%; padding:8px; border:1px solid #e0dac8; border-radius:8px;
+  background:transparent; color:#8a8478; font:12px/1.4 inherit; font-family:inherit;
+  cursor:pointer;
+}
+.paCancel:hover{ background:#f4efe4; }
+
+/* ===== 新增待办 ===== */
 </style>
   <style>
     .lg-root { display:flex; flex-direction:column; gap:12px; padding:14px 16px; height:100vh; box-sizing:border-box; }
@@ -885,7 +923,16 @@ html, body { margin: 0; padding: 0; }
     #pane-route .lg-pomoMinLbl{ flex:none; font-size:10px; color:#7a8a6a; }
     #pane-route .lg-manualSave{ border-color:#7a9a6a; background:#eef6e8; color:#2f7a4f; }
     /* 挂在某一步下面的番茄记录 */
-    #pane-route .lg-stepPomo{ margin:0 0 3px 22px; }
+    #pane-route .lg-pl{ display:flex; align-items:flex-start; gap:5px; }
+  #pane-route .lg-plText{ flex:1 1 auto; min-width:0; }
+  #pane-route .lg-plDel{
+    flex:none; border:0; background:transparent; color:#c4bcae; cursor:pointer;
+    font-size:10px; line-height:1.6; padding:0 3px; opacity:0;
+    transition:opacity .12s, color .12s;
+  }
+  #pane-route .lg-pl:hover .lg-plDel{ opacity:1; }
+  #pane-route .lg-plDel:hover{ color:#c0392b; }
+  #pane-route .lg-stepPomo{ margin:0 0 3px 22px; }
     #pane-route .lg-stepPomo .lg-pl{ font-size:10.5px; }
     /* 计时中的步骤：倒计时 + 说明输入框。
        ⚠ 布局约定：左边是「设置/时钟」，右边固定放操作按钮。
@@ -1614,7 +1661,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.6.6</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.0</span>
   </div>
 </div>
 
@@ -2208,8 +2255,12 @@ function openManualPomo(r, si, rowEl){
         }
         var pl = document.createElement('div');
         pl.className = 'lg-pl';
-        pl.innerHTML = '🍅' + m + '，' + escH(pomoFmtDT(start)) + '~' + escH(pomoFmtDT(now))
-          + ' ' + escH(txt);
+        /* 带上删除按钮：补错了要能删。
+           用 start 作为唯一标识（同一步同一时刻只会有一条）。 */
+        pl.innerHTML = '<span class="lg-plText">🍅' + m + '，' + escH(pomoFmtDT(start)) + '~' + escH(pomoFmtDT(now))
+          + ' ' + escH(txt) + '</span>'
+          + '<button class="lg-plDel" data-delpomo="' + escH(pomoFmtDT(start)) + '"'
+          + ' data-delpomo-name="' + escH(r.name) + '" title="删除这条记录">✕</button>';
         holder.appendChild(pl);
         inserted = true;
       }
@@ -4525,7 +4576,7 @@ document.addEventListener("click", function(ev){
     window.location.href = "siyuan://blocks/" + id;
   }
 });
-/* ===== 新增待办 ===== */
+
 function openAddTodo(){
   var old = document.getElementById("addTodoMask");
   if (old) old.remove();
@@ -5136,6 +5187,43 @@ function W(){
   var si3 = +o.dataset.idx;
   if(!r.subs[si3]) return;
   startStepPomo(r, si3);
+  return;
+}else if(c==="delpomo"){
+  /* 删除一条补录的番茄记录：按开始时间匹配快照里的那条 */
+  var startKey = o.getAttribute("data-delpomo");
+  var tname = o.getAttribute("data-delpomo-name");
+  try {
+    var sn2 = JSON.parse(localStorage.getItem("dsh.worktable.todos.v1") || "null");
+    if (sn2 && Array.isArray(sn2.items)) {
+      var rec2 = sn2.items.filter(function(x){ return x.name === tname; })[0];
+      if (rec2 && Array.isArray(rec2.logs)) {
+        var before = rec2.logs.length;
+        rec2.logs = rec2.logs.filter(function(l){ return String(l.start) !== String(startKey); });
+        if (rec2.logs.length !== before) {
+          sn2.at = Date.now();
+          sn2.forcePush = Date.now();
+          sn2.dirty = 0;
+          localStorage.setItem("dsh.worktable.todos.v1", JSON.stringify(sn2));
+          /* 内存里的 r 也同步删掉 */
+          r.logs = (r.logs || []).filter(function(l){ return String(l.start) !== String(startKey); });
+        }
+      }
+    }
+  } catch(eDp){}
+  /* 移除 DOM */
+  var rowDel = o.closest(".lg-pl");
+  if (rowDel && rowDel.parentNode) {
+    var holderDel = rowDel.parentNode;
+    rowDel.remove();
+    /* 空的容器也删掉，别留空白 */
+    if (holderDel && holderDel.classList && holderDel.classList.contains("lg-stepPomo")
+        && !holderDel.children.length) {
+      holderDel.remove();
+    }
+  }
+  try { score(); } catch(eSc3){}
+  var tagD = document.getElementById("routeTag");
+  if (tagD) tagD.textContent = "已删除这条番茄记录";
   return;
 }else if(c==="stepmanual"){
   /* 直接补一条记录，不用计时：弹出「分钟数 + 说明」，回车即存。
@@ -9185,6 +9273,85 @@ async function gradeAI(){
     doDelete(id);
   });
 })();
+/* ================= 拉取选择框 =================
+   侧边栏比对完成后会把候选数据写进 pullAsk.v1 并广播过来，
+   这里弹框；用户选完写回 pullPick.v1，侧边栏执行覆盖。 */
+(function(){
+  "use strict";
+  var ASK_KEY  = "dsh.worktable.pullAsk.v1";
+  var PICK_KEY = "dsh.worktable.pullPick.v1";
+  var shownAt = 0;
+
+  function fmtStamp(s){
+    if (!s || s === "—" || s === "未知") return "未知";
+    /* 20261116124530 → 2026-11-16 12:45 */
+    var m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})/.exec(String(s));
+    if (m) return m[1] + "-" + m[2] + "-" + m[3] + " " + m[4] + ":" + m[5];
+    return String(s);
+  }
+
+  function close(){
+    var old = document.getElementById("pullAskMask");
+    if (old) old.remove();
+  }
+
+  function show(ask){
+    /* 同一份只弹一次（storage 会重复触发） */
+    if (ask.at && ask.at === shownAt) return;
+    shownAt = ask.at;
+
+    close();
+    var mask = document.createElement("div");
+    mask.id = "pullAskMask";
+    mask.className = "pullAskMask";
+    mask.innerHTML =
+      '<div class="pullAskCard">' +
+        '<div class="pullAskTitle">以哪一端为准拉取？</div>' +
+        '<div class="pullAskDesc">「条」= 该端文档里解析出的<b>任务条数</b>（不含步骤）。' +
+          '选完后工作台会改成那一端的内容，并同步到另一端。</div>' +
+        (ask.diffText ? '<div class="pullAskDiff">' + escH(ask.diffText) + '</div>' : '') +
+        '<button class="paBtn" data-src="local">' +
+          '<span class="paBtnNm">本地思源 · ' + (ask.localCount || 0) + ' 条</span>' +
+          '<span class="paBtnTime">' + fmtStamp(ask.localTime) + '</span>' +
+        '</button>' +
+        '<button class="paBtn" data-src="cloud">' +
+          '<span class="paBtnNm">云端 · ' + (ask.cloudCount || 0) + ' 条</span>' +
+          '<span class="paBtnTime">' + fmtStamp(ask.cloudTime) + '</span>' +
+        '</button>' +
+        '<div class="paWb">工作台当前：' + fmtStamp(ask.wbTime) + '</div>' +
+        '<button class="paCancel">取消</button>' +
+      '</div>';
+
+    mask.addEventListener("click", function(ev){
+      var b = ev.target;
+      if (!b || !b.closest) return;
+      var btn = b.closest("button");
+      if (!btn) {
+        if (ev.target === mask) close();
+        return;
+      }
+      if (btn.classList.contains("paCancel")) { close(); return; }
+      var src = btn.getAttribute("data-src");
+      if (!src) { close(); return; }
+      close();
+      try {
+        localStorage.setItem(PICK_KEY, JSON.stringify({ src: src, at: Date.now() }));
+      } catch(e){}
+      var tag = document.getElementById("routeTag");
+      if (tag) { tag.textContent = "正在按「" + (src === "local" ? "本地思源" : "云端") + "」覆盖…"; }
+    });
+
+    document.body.appendChild(mask);
+  }
+
+  window.addEventListener("storage", function(e){
+    if (e.key !== ASK_KEY || !e.newValue) return;
+    var ask = null;
+    try { ask = JSON.parse(e.newValue); } catch(err){}
+    if (ask) show(ask);
+  });
+})();
+
 /* 主界面同步按钮：通过 localStorage 指挥侧边栏执行（侧边栏持有云端 API） */
 function sendSyncCmd(cmd){
   try {

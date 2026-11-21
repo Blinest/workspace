@@ -4723,9 +4723,22 @@
   function safeName(s){ return String(s).replace(/[\/\\]/g, "／"); }
 
   /* 任务写在项目文档里：<根路径>/<项目名>；云端根路径为空，本地是 /日常记录/待办 */
+  /* 待办文档名统一带后缀，避免和思源里的**原文档**同名。
+     项目名是从思源文档标题提取的，直接拿来当文件名就会撞车，
+     看路径也分不清哪个是工作台生成的。
+     「张三的论文」→「张三的论文 · 待办」 */
+  var TODO_SUFFIX = " · 待办";
+
+  function docNameFor(project){
+    var n = String(project || "").trim();
+    /* 已经有后缀的不要重复加 */
+    if (n.slice(-TODO_SUFFIX.length) === TODO_SUFFIX) return n;
+    return safeName(n) + TODO_SUFFIX;
+  }
+
   function docPathFor(project, root){
     var base = String(root || "").replace(/\/+$/, "");
-    return base + "/" + safeName(project);
+    return base + "/" + docNameFor(project);
   }
 
   function ensureDoc(rc, nbId, hpath, markdown){
@@ -4745,7 +4758,7 @@
 
   /* 父文档就是项目文档，任务直接写在它里面 */
   function ensureProjectDoc(rc, nbId, project){
-    return ensureDoc(rc, nbId, docPathFor(project, rc.rootPath), "## " + project);
+    return ensureDoc(rc, nbId, docPathFor(project, rc.rootPath), "## " + docNameFor(project));
   }
 
   /* 安全闸：写入前确认目标文档属于「待办」范围。
@@ -5442,7 +5455,14 @@
         if (q) { out.summary = q[1].trim(); return; }
       }
       var hm = /^##\s+(.+)$/.exec(s);
-      if (hm) { curProject = hm[1].trim(); cur = null; lastSubIdx = -1; return; }
+      if (hm) {
+        /* 文档标题带「 · 待办」后缀（工作台生成的），还原成纯项目名，
+           否则同一项目会因为标题不同被当成两条。 */
+        var pn = hm[1].trim();
+        if (pn.slice(-6) === " · 待办") pn = pn.slice(0, -6).trim();
+        curProject = pn;
+        cur = null; lastSubIdx = -1; return;
+      }
       if (/^#{3,}\s/.test(s)) return;
       if (/^#\s+/.test(s)) { cur = null; lastSubIdx = -1; return; }
 
@@ -6415,6 +6435,31 @@
       } catch(e){ return "未知"; }
     })();
 
+    /* 弹框改到主界面。这里只准备数据 + 发通知。
+       ⚠ 主界面没打开时（只跑侧边栏），退回到侧边栏自己弹。 */
+    var inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+    var mainOpen = false;
+    if (inv) {
+      try {
+        mainOpen = await_visible(inv);
+      } catch(e){}
+    }
+    if (mainOpen) {
+      try {
+        localStorage.setItem("dsh.worktable.pullAsk.v1", JSON.stringify({
+          at: Date.now(),
+          localCount: lN, cloudCount: cN,
+          localTime: lTime, cloudTime: cTime, wbTime: wbTime,
+          diffText: window.__pullDiffText || "",
+          candidates: cand
+        }));
+      } catch(eW){
+        todoHint("数据太大，改在侧边栏选择", "#d9a015");
+        mainOpen = false;
+      }
+      if (mainOpen) return;   /* 主界面会弹 */
+    }
+
     var box = document.getElementById("pullAsk");
     if (!box) {
       box = document.createElement("div");
@@ -6454,6 +6499,11 @@
       applyPullSource(src);
     };
   }
+
+  /* 主窗口可见性：syncMainState 每 1.2 秒刷新一次，
+     记住最近一次的值给 askPullSource 用（它是同步函数，不能 await）。 */
+  window.__mainVisibleCache = false;
+  function await_visible(inv){ return !!window.__mainVisibleCache; }
 
   /* 用指定端的数据覆盖工作台 */
   function applyPullSource(src){
@@ -6971,6 +7021,20 @@
     if (e.key === DELTA_KEY) scheduleSync();
   });
 
+  /* 主界面在拉取选择框里点了「以哪端为准」→ 这里执行 */
+  window.addEventListener("storage", function(e){
+    if (e.key !== "dsh.worktable.pullPick.v1" || !e.newValue) return;
+    var pick = null;
+    try { pick = JSON.parse(e.newValue); } catch(err){}
+    if (!pick || !pick.src) return;
+    /* 把候选数据还原（主界面只传了 src） */
+    try {
+      var ask = JSON.parse(localStorage.getItem("dsh.worktable.pullAsk.v1") || "null");
+      if (ask && ask.candidates) window.__pullCandidates = ask.candidates;
+    } catch(eR){}
+    applyPullSource(pick.src);
+  });
+
   /* ========== 已禁用：自动同步 ==========
      原来每 60 秒会跑一次 pullBoth()（读本地+云端文档再写回快照），
      这就是「工作台改了过一会儿又被覆盖」的另一条路径。
@@ -7334,7 +7398,12 @@
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
     /* 无论开没开，系统默认菜单一律不弹 */
     ev.preventDefault();
-    if (rcEnabled) openSidebarSettings();
+    if (rcEnabled) {
+      openSidebarSettings();
+    } else {
+      /* 没开时给一句提示，不然用户会以为右键坏了 */
+      todoHint("右键未启用：到「设置 → 侧边栏 → 启用右键」打开", "#8a8478");
+    }
   }, true);
 
   window.addEventListener("storage", function(ev){
@@ -7357,7 +7426,7 @@
       var iv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
       if (iv) iv("show_main").catch(function(){});
     } catch(e){}
-    todoHint("已打开设置 → 侧边栏", "#2f7a4f");
+    todoHint("右键已生效：主窗口已跳到「设置 → 侧边栏」", "#2f7a4f");
   }
 
   /* ---------- 底部提示里的快捷键 ----------
@@ -7417,7 +7486,10 @@
     try {
       var inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
       if (!inv) return;
-      inv("main_visible").then(function(v){ paintMainBtn(!!v); }).catch(function(){});
+      inv("main_visible").then(function(v){
+      window.__mainVisibleCache = !!v;
+      paintMainBtn(!!v);
+    }).catch(function(){});
     } catch(e){}
   }
   $("btnOpenMain").addEventListener("click", function(){
@@ -8581,7 +8653,26 @@
             if (sE && d.text) { sE.text = String(d.text); changed = true; }
           }
 
-          /* ---- 补录番茄：打开面板 ---- */
+          /* ---- 删除番茄记录 / 备注 ---- */
+        if (kind === "delentry") {
+          var dk = String(d.key || "");
+          var ds = dk.split(":");
+          if (ds.length >= 3) {
+            try { delEntry(ds[0], +ds[1], +ds[2]); } catch(e1){}
+            /* 让浮层立刻显示删掉后的样子 */
+            if (curCard) {
+              try {
+                invokeP("preview_update", {
+                  html: grabHtml(curCard) || "",
+                  title: cardTitle(curCard)
+                }).catch(function(){});
+              } catch(e2){}
+            }
+          }
+          return;
+        }
+
+        /* ---- 补录番茄：打开面板 ---- */
           else if (kind === "retroOpen") {
             var rkKey = String(d.key || "");
             retroFor = (retroFor === rkKey) ? null : rkKey;

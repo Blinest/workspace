@@ -821,6 +821,62 @@
   }
   .pvPctBox .stepPctCancel:hover{ background:#f4efe4; }
 
+
+  /* ---- 补录 / 新增 / 删除 等条目的样式 ----
+     这批在侧边栏里有一套，预览是独立窗口、样式表不共享，
+     不复制过来的话按钮会变成浏览器默认样式（就是"样式不对"）。 */
+  .delBtn{ flex:none; border:0; background:transparent; color:#6b6458; cursor:pointer;
+    font-size:10px; line-height:1.2; padding:0 2px; font-family:inherit; }
+  .delBtn:hover{ color:#c0392b; }
+  li.retroBox{ display:flex; align-items:center; gap:4.5px; margin:2px 0 4px 14px;
+    padding:4px 7px; border:1px solid #e0cfa0; background:#fffbe9; border-radius:5px; }
+  .retroLbl{ flex:none; font-size:10px; color:#8a6d2f; }
+  .retroMin{ flex:none; width:42px; box-sizing:border-box; padding:0.9px 3.8px;
+    border:0.9px solid #e2d5b0; border-radius:4px; font:11px/1.5 inherit; font-family:inherit;
+    background:#fffefb; color:#35322c; text-align:center; }
+  .retroMin:focus{ outline:none; border-color:#d9822b; }
+  .retroUnit{ flex:none; font-size:9.5px; color:#7a6f5c; }
+  .retroNote{ flex:1 1 auto; min-width:0; box-sizing:border-box; padding:0.9px 4.8px;
+    border:0.9px solid #e2d5b0; border-radius:4px; font:11px/1.5 inherit; font-family:inherit;
+    background:#fffefb; color:#35322c; }
+  .retroNote:focus{ outline:none; border-color:#d9822b; }
+  .retroOk{ flex:none; padding:0.9px 8.5px; border:0.9px solid #d9a015; background:#fbeec4;
+    color:#8a6d2f; border-radius:4px; font:10.5px/1.6 inherit; font-family:inherit;
+    font-weight:600; cursor:pointer; }
+  .retroOk:hover{ background:#f6e2a8; }
+  .retroCancel{ flex:none; padding:0.9px 5.7px; border:0.9px solid #d8d2c4; background:#fffdf7;
+    color:#9a9384; border-radius:4px; font:10.5px/1.6 inherit; font-family:inherit; cursor:pointer; }
+  .retroCancel:hover{ background:#f4efe4; }
+  .subAddRow{ margin:4px 0 2px 14px; }
+  .subAddBtn{ width:100%; padding:3px 8px; border:1px dashed #d8d0bd; background:transparent;
+    color:#7a9a6a; border-radius:5px; font:10.5px/1.6 inherit; font-family:inherit;
+    cursor:pointer; opacity:.55; transition:opacity .12s, background .12s; }
+  .subAddBtn:hover{ opacity:1; background:#f4f8f2; }
+  .subAddBox{ display:flex; align-items:center; gap:4.5px; margin:4px 0 2px 14px; }
+  .subAddIn{ flex:1 1 auto; min-width:0; box-sizing:border-box; padding:2px 6px;
+    border:0.9px solid #cfe0c6; border-radius:4px; font:11.5px/1.5 inherit; font-family:inherit;
+    background:#fffefb; color:#35322c; }
+  .subAddIn:focus{ outline:none; border-color:#2f7a4f; }
+  .subAddOk{ flex:none; padding:1.5px 9px; border:0.9px solid #7a9a6a; background:#eef6e8;
+    color:#2f7a4f; border-radius:4px; font:10.5px/1.6 inherit; font-family:inherit;
+    font-weight:600; cursor:pointer; }
+  .subAddCancel{ flex:none; padding:1.5px 6px; border:0.9px solid #d8d2c4; background:#fffdf7;
+    color:#9a9384; border-radius:4px; font:10.5px/1.6 inherit; font-family:inherit; cursor:pointer; }
+  .stepLogs .logLine{ margin:2px 0; }
+  .logLine{ font-size:10.5px; color:#7a5c2e; background:rgba(247,239,216,.45); border-left:2px solid #e0c98a;
+    padding:2px 6px; margin:4px 0 0; border-radius:0 4px 4px 0; overflow-wrap:anywhere; line-height:1.5; }
+  .card:hover .logLine{ background:#fbf7ec; }
+  .stepIns{ color:#7a9a6a; }
+  .stepIns:hover{ color:#2f7a4f; }
+  .stepPomo{ flex:none; border:0; background:transparent; color:#c9a227; cursor:pointer;
+    font-size:10px; padding:0 2px; opacity:0; transition:opacity .12s; font-family:inherit; }
+  .subs li:hover .stepPomo{ opacity:1; }
+  .stepPomo:hover{ color:#d9822b; }
+  .stepIns, .stepDel{ flex:none; border:0; background:transparent; cursor:pointer;
+    font-size:10px; line-height:1; padding:0 2px; opacity:.18; transition:opacity .12s; }
+  .subs li:hover .stepIns, .subs li:hover .stepDel{ opacity:1; }
+  .stepDel{ color:#b0897a; }
+  .stepDel:hover{ color:#c0392b; }
 </style>
 </head>
 <body>
@@ -1074,6 +1130,15 @@
            删错了可以从云端拉回来。 */
         var _dIdx = del.getAttribute("data-deltask");
         if (_dIdx != null) send("deltask", { idx: _dIdx });
+        return;
+      }
+
+      /* 3.4 删除番茄记录 / 备注（data-del="log:ti:li" 或 "note:ti:ni"） */
+      var delRec = closestData(t, "data-del");
+      if (delRec) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        send("delentry", { key: delRec.getAttribute("data-del") });
         return;
       }
 
