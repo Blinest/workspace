@@ -8159,7 +8159,12 @@
                这里每 30ms 判一次太频繁，浮层重绘或坐标细微误差
                都会让 ptrIn 短暂为 false，一旦误判就把 curCard 清掉，
                之后所有推送都被跳过 —— 看起来就是「编辑没反应」。 */
-            window.__ptrPhysInside = !!r.ptrIn;
+            /* ⚠ 只在"没被标记为离开"时才采纳物理结果。
+               否则轮询会把刚置的 false 又改回 true，
+               表现就是"有时一直不隐藏"。 */
+            if (!window.__ptrLeft) {
+              window.__ptrPhysInside = !!r.ptrIn;
+            }
             window.__pvAlive = !!r.alive;
           }
         }).catch(function(){});
@@ -8211,26 +8216,45 @@
        标记为 true 且最近 1.5 秒内有心跳。
        没有心跳说明浮层那边没机会回报（鼠标直接拖出去、
        或者压根没进去），就当作已离开，不要挡住关闭。 */
-    /* 鼠标离开浮层/侧边栏时立刻作废所有「还在里面」的标记，
-       不等轮询 —— 这是「移出后要等 2-3 秒」的主因。 */
+    /* ===== 光标是否还在浮层里：唯一判定 =====
+
+       三态：
+         __ptrLeft = true    → 明确离开了（mouseleave / mouseout /
+                                preview-pointer(false)），一律不关
+         __ptrLeft = false   → 可能在里面，再看下面两条
+
+       离开标记一旦置上，**只有重新进入才清**：
+         mouseover / preview-pointer(true) → __ptrLeft = false
+
+       轮询（preview_poll）只用来同步窗口存活，**不参与这个判断** ——
+       以前它每 60ms 覆盖一次，把刚置的"已离开"又改回"在里面"，
+       就是"有时一直不隐藏"的原因。 */
     function markPtrLeft(){
+      window.__ptrLeft = true;
       window.__ptrPhysInside = false;
       window.__pointerInPreview = false;
       window.__ptrInsideAt = 0;
-      window.__pvAlive = false;
     }
     window.__markPtrLeft = markPtrLeft;
 
+    function markPtrEnter(){
+      window.__ptrLeft = false;
+    }
+    window.__markPtrEnter = markPtrEnter;
+
     function ptrReallyInside(){
-      /* 优先用 Rust 按**物理位置**算出来的结果（每 220ms 更新一次），
-         它不受前端心跳时机影响，是最可靠的依据。 */
+      /* 明确离开过 → 直接 false，谁也不许翻回来 */
+      if (window.__ptrLeft) return false;
+
+      /* 物理位置判断（Rust 每 60ms 更新） */
       if (window.__ptrPhysInside) return true;
-      /* 退路：前端心跳 */
-      if (!window.__pointerInPreview) return false;
-      var at = window.__ptrInsideAt || 0;
-      /* 400ms 足够覆盖 IPC 抖动；以前是 1500ms，
-         鼠标离开后光这个有效期就要等 1.5 秒。 */
-      return (Date.now() - at) < 400;
+
+      /* 浮层心跳：最近 400ms 内报过"在" */
+      if (window.__pointerInPreview) {
+        var at = window.__ptrInsideAt || 0;
+        if (Date.now() - at < 400) return true;
+      }
+      return false;
     }
 
     /* ---- 光标是否在浮层里 ----
@@ -8261,6 +8285,7 @@
     })();
 
     window.__pointerInPreview = false;
+    window.__ptrLeft = true;      /* 初始当作"没在里面"，避免一上来就挡住关闭 */
     var ptrLeaveTimer = null;
     (function(){
       function bindPointer(){
@@ -8272,6 +8297,8 @@
               var inside = !!(p && p.inside);
               if (inside) {
                 if (ptrLeaveTimer) { clearTimeout(ptrLeaveTimer); ptrLeaveTimer = null; }
+                /* 浮层说"在" → 清掉离开标记 */
+                try { markPtrEnter(); } catch(e){}
                 window.__pointerInPreview = true;
                 window.__ptrInsideAt = Date.now();   /* 心跳时间 */
                 hideTimer && clearTimeout(hideTimer), hideTimer = null;
@@ -8390,6 +8417,8 @@
       if (card === hoverCard) return;
 
       hoverCard = card;
+      /* 鼠标重新进卡片 → 清掉"已离开" */
+      try { markPtrEnter(); } catch(e){}
       scheduleShow(card);
 
       /* 开始轮询：鼠标离开卡片区域就收起 */

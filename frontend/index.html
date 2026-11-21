@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.7.1 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.7.2 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -933,7 +933,40 @@ html, body { margin: 0; padding: 0; }
   #pane-route .lg-pl:hover .lg-plDel{ opacity:1; }
   #pane-route .lg-plDel:hover{ color:#c0392b; }
   #pane-route .lg-stepPomo{ margin:0 0 3px 22px; }
-    #pane-route .lg-stepPomo .lg-pl{ font-size:10.5px; }
+    /* 直接补一条记录的临时编辑条 */
+  #pane-route .lg-manualRow{
+    display:flex; align-items:center; gap:5px; margin:4px 0 4px 22px;
+    padding:4px 7px; border:1px solid #e0c98a; border-radius:6px;
+    background:#fbf7ec;
+  }
+  #pane-route .lg-mrPomo{ flex:none; font-size:11px; }
+  #pane-route .lg-mrMin{
+    flex:none; width:46px; box-sizing:border-box; padding:1px 4px;
+    border:1px solid #ddd5c4; border-radius:4px; background:#fffefb;
+    font:11px/1.5 inherit; font-family:inherit; color:#35322c; text-align:center;
+  }
+  #pane-route .lg-mrMin:focus{ outline:none; border-color:#d9822b; }
+  #pane-route .lg-mrUnit{ flex:none; font-size:10px; color:#8a7a5a; }
+  #pane-route .lg-mrNote{
+    flex:1 1 auto; min-width:0; padding:1px 6px;
+    border:1px solid #ddd5c4; border-radius:4px; background:#fffefb;
+    font:11.5px/1.5 inherit; font-family:inherit; color:#35322c;
+  }
+  #pane-route .lg-mrNote:focus{ outline:none; border-color:#d9822b; }
+  #pane-route .lg-mrSave{
+    flex:none; padding:1px 9px; border:1px solid #c9a227; border-radius:4px;
+    background:#f5e6a8; color:#7a5c2e; cursor:pointer;
+    font:10.5px/1.6 inherit; font-family:inherit; font-weight:600;
+  }
+  #pane-route .lg-mrSave:hover{ background:#efd88a; }
+  #pane-route .lg-mrCancel{
+    flex:none; padding:1px 6px; border:1px solid #ddd5c4; border-radius:4px;
+    background:transparent; color:#a39c8e; cursor:pointer;
+    font:10.5px/1.6 inherit; font-family:inherit;
+  }
+  #pane-route .lg-mrCancel:hover{ background:#f4efe4; color:#c0392b; }
+
+  #pane-route .lg-stepPomo .lg-pl{ font-size:10.5px; }
     /* 计时中的步骤：倒计时 + 说明输入框。
        ⚠ 布局约定：左边是「设置/时钟」，右边固定放操作按钮。
        不能把设置塞进按钮前面，否则按钮会被顶到右边、位置乱跳。 */
@@ -1661,7 +1694,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.1</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.2</span>
   </div>
 </div>
 
@@ -2194,118 +2227,93 @@ function pomoAdoptShared(){
 function openManualPomo(r, si, rowEl){
   if (!rowEl) return;
 
-  /* —— 默认分钟数：按这一步的预估时间均摊，取 5 的整数倍 —— */
-  var mins = Math.max(5, Math.round((Number(r.mins) || 25) / Math.max(1, (r.subs||[]).length) / 5) * 5);
+  /* 已经有临时条目 → 再点一次就撤掉 */
+  var existing = rowEl.nextElementSibling;
+  if (existing && existing.classList && existing.classList.contains("lg-manualRow")) {
+    existing.remove();
+    var tagX = document.getElementById("routeTag");
+    if (tagX) tagX.textContent = "已取消补记";
+    return;
+  }
+  /* 其它步骤上开着的临时条目也关掉，一次只留一个 */
+  Array.prototype.forEach.call(document.querySelectorAll(".lg-manualRow"), function(b){ b.remove(); });
 
-  /* ⚠ 一次点击即记录 / 再点即删除。
-     记下"刚刚由 ➕ 记的那条"（任务名 + 步骤 + 开始时间），
-     再点时如果它还在，就删掉它并返回。 */
-  window.__manualPomoMap = window.__manualPomoMap || {};
-  var mapKey = r.name + "::" + si;
-  var last = window.__manualPomoMap[mapKey];
-  var sn = null;
-  try { sn = JSON.parse(localStorage.getItem("dsh.worktable.todos.v1") || "null"); } catch(e){}
+  /* 默认分钟数：按这一步的预估时间均摊，取 5 的整数倍 */
+  var defMin = Math.max(5, Math.round((Number(r.mins) || 25) / Math.max(1, (r.subs||[]).length) / 5) * 5);
 
-  if (last && last.name === r.name && last.si === si && sn && Array.isArray(sn.items)) {
-    var recL = sn.items.filter(function(x){ return x.name === r.name; })[0];
-    var has = recL && Array.isArray(recL.logs)
-      ? recL.logs.filter(function(l){ return String(l.start) === String(last.start); })[0]
-      : null;
-    if (has) {
-      /* 删除这一条 */
-      recL.logs = recL.logs.filter(function(l){ return String(l.start) !== String(last.start); });
-      sn.at = Date.now();
-      sn.forcePush = Date.now();
-      sn.dirty = 0;
-      try { localStorage.setItem("dsh.worktable.todos.v1", JSON.stringify(sn)); } catch(eD){}
-      /* 内存里的 r 同步删 */
-      r.logs = (r.logs || []).filter(function(l){ return String(l.start) !== String(last.start); });
-      delete window.__manualPomoMap[mapKey];
+  var box = document.createElement("div");
+  box.className = "lg-stepPomo lg-manualRow";
+  box.innerHTML =
+      '<span class="lg-mrPomo">🍅</span>'
+    + '<input class="lg-mrMin" type="number" min="1" step="1" value="' + defMin + '" title="分钟数">'
+    + '<span class="lg-mrUnit">分钟</span>'
+    + '<input class="lg-mrNote" placeholder="这一步做了什么…（可留空）">'
+    + '<button class="lg-mrSave" title="记录这条">保存</button>'
+    + '<button class="lg-mrCancel" title="取消">✕</button>';
+  rowEl.parentNode.insertBefore(box, rowEl.nextSibling);
 
-      /* 移除对应的 DOM 行 */
-      try {
-        var boxes = rowEl.parentNode
-          ? rowEl.parentNode.querySelectorAll(".lg-stepPomo")
-          : [];
-        for (var bi = 0; bi < boxes.length; bi++) {
-          var pls = boxes[bi].querySelectorAll(".lg-pl");
-          for (var pi = 0; pi < pls.length; pi++) {
-            if (pls[pi].getAttribute("data-start") === String(last.start)) {
-              pls[pi].remove();
-              if (!boxes[bi].children.length) boxes[bi].remove();
-              bi = boxes.length;
-              break;
-            }
-          }
+  var minIn  = box.querySelector(".lg-mrMin");
+  var noteIn = box.querySelector(".lg-mrNote");
+  try { noteIn.focus(); } catch(e){}
+
+  function close(){ box.remove(); }
+
+  function doSave(){
+    var m = Math.round(Number(minIn.value));
+    if (!isFinite(m) || m <= 0) m = defMin;
+    if (m < 1) { try { minIn.focus(); minIn.select(); } catch(e){} return; }
+    var txt = String(noteIn.value || "").trim();
+    var now = new Date();
+    var start = new Date(now.getTime() - m * 60000);
+    var entry = { min: m, start: pomoFmtDT(start), end: pomoFmtDT(now), text: txt, si: si };
+
+    /* 写进内存 + 快照 */
+    r.logs = r.logs || [];
+    r.logs.push(entry);
+    try {
+      var sn = JSON.parse(localStorage.getItem("dsh.worktable.todos.v1") || "null");
+      if (sn && Array.isArray(sn.items)) {
+        var rec = sn.items.filter(function(x){ return x.name === r.name; })[0];
+        if (rec) {
+          rec.logs = (rec.logs || []).concat([entry]);
+          sn.at = Date.now();
+          sn.forcePush = Date.now();
+          sn.dirty = 0;
+          localStorage.setItem("dsh.worktable.todos.v1", JSON.stringify(sn));
         }
-      } catch(eRm){}
+      }
+    } catch(eSv){}
 
-      try { score(); } catch(eSc){}
-      var tagDel = document.getElementById("routeTag");
-      if (tagDel) tagDel.textContent = "已撤销刚补记的 " + last.min + " 分钟";
-      return;
-    }
-    /* 那条已经不在了（被别处删掉），继续走新增 */
-    delete window.__manualPomoMap[mapKey];
+    /* 临时条目换成正式的记录行 */
+    var pl = document.createElement("div");
+    pl.className = "lg-pl";
+    pl.setAttribute("data-start", entry.start);
+    pl.innerHTML = '<span class="lg-plText">🍅' + m + '，'
+      + escH(pomoFmtDT(start)) + '~' + escH(pomoFmtDT(now))
+      + (txt ? " " + escH(txt) : "") + '</span>'
+      + '<button class="lg-plDel" data-delpomo="' + escH(entry.start) + '"'
+      + ' data-delpomo-name="' + escH(r.name) + '" title="删除这条记录">✕</button>';
+    box.parentNode.replaceChild(pl, box);
+
+    try { score(); } catch(eSc){}
+    var tag = document.getElementById("routeTag");
+    if (tag) tag.textContent = "已记录：" + m + " 分钟" + (txt ? " · " + txt : "");
   }
 
-  /* —— 新增一条 —— */
-  var now = new Date();
-  var start = new Date(now.getTime() - mins * 60000);
-  var entry = {
-    min: mins,
-    start: pomoFmtDT(start),
-    end: pomoFmtDT(now),
-    text: "",
-    si: si,
-    manual: true          /* 标记：由 ➕ 直接记的 */
-  };
-
-  r.logs = r.logs || [];
-  r.logs.push(entry);
-
-  /* 补进快照，保证侧边栏和两端文档都能拿到 */
-  try {
-    var sn2 = JSON.parse(localStorage.getItem("dsh.worktable.todos.v1") || "null");
-    if (sn2 && Array.isArray(sn2.items)) {
-      var rec2 = sn2.items.filter(function(x){ return x.name === r.name; })[0];
-      if (rec2) {
-        rec2.logs = (rec2.logs || []).concat([entry]);
-        sn2.at = Date.now();
-        sn2.forcePush = Date.now();
-        sn2.dirty = 0;
-        localStorage.setItem("dsh.worktable.todos.v1", JSON.stringify(sn2));
-      }
-    }
-  } catch(eSv){}
-
-  window.__manualPomoMap[mapKey] = { name: r.name, si: si, start: entry.start, min: mins };
-
-  /* 插入 DOM（不重绘整块，避免列表跳一下） */
-  var inserted = false;
-  try {
-    if (rowEl) {
-      var holder = rowEl.nextElementSibling;
-      if (!holder || !holder.classList || !holder.classList.contains("lg-stepPomo")) {
-        holder = document.createElement("div");
-        holder.className = "lg-stepPomo";
-        rowEl.parentNode.insertBefore(holder, rowEl.nextSibling);
-      }
-      var pl = document.createElement("div");
-      pl.className = "lg-pl";
-      pl.setAttribute("data-start", entry.start);
-      pl.innerHTML = '<span class="lg-plText">🍅' + mins + '，'
-        + escH(pomoFmtDT(start)) + '~' + escH(pomoFmtDT(now))
-        + ' <span style="color:#9a9384">（点 ➕ 可撤销）</span></span>';
-      holder.appendChild(pl);
-      inserted = true;
-    }
-  } catch(eIns){}
-  if (!inserted) { try { W(); } catch(eW){} }
-
-  try { score(); } catch(eSc2){}
-  var tag = document.getElementById("routeTag");
-  if (tag) tag.textContent = "已补记 " + mins + " 分钟（再点一次 ➕ 可撤销）";
+  box.querySelector(".lg-mrSave").addEventListener("click", function(ev){
+    ev.stopPropagation();
+    doSave();
+  });
+  box.querySelector(".lg-mrCancel").addEventListener("click", function(ev){
+    ev.stopPropagation();
+    close();
+  });
+  box.addEventListener("keydown", function(ev){
+    if (ev.key === "Enter")  { ev.preventDefault(); ev.stopPropagation(); doSave(); }
+    if (ev.key === "Escape") { ev.stopPropagation(); close(); }
+  });
+  /* 点面板内部不要冒泡到步骤行（会把步骤勾上/取消） */
+  box.addEventListener("click", function(ev){ ev.stopPropagation(); });
 }
 
 /* ===== 步骤进度（百分比）=====
