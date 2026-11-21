@@ -4488,9 +4488,11 @@
       /* 状态标记按象限写：🔥 重要紧急 / 🌱 重要不紧急 / 🍃 紧急不重要 / 空 */
       var _mk = quadMark(t);
       var imp = _mk ? (" " + _mk) : "";
-      /* 任务头（不带日期），把预估工时也带上，文档即备份 */
+      /* 任务头（不带日期），把预估工时也带上，文档即备份。
+         ⚠ 象限标记 imp 必须拼进去 —— 以前算了却没用上，
+         文档里就永远看不到 🌱 和 🍃。 */
       var minsTag = Number(t.mins) > 0 ? (" ⏱" + Math.round(Number(t.mins))) : "";
-      lines.push(t.name + " 📋 @L1" + minsTag);
+      lines.push(t.name + " 📋 @L1" + minsTag + imp);
       lines.push("");
       /* 番茄按 step 归属分组：logs[i].si 指向第几个步骤 */
       var byStep = {}, loose = [];
@@ -5446,12 +5448,28 @@
         /* 先取出工时 ⏱45，再把它从名字里剥掉 */
         var mt = /⏱\s*(\d+)/.exec(s);
         var taskMins = mt ? Number(mt[1]) : null;
+        /* 先认象限标记，再从名字里剥掉。
+           ⚠ 三种都要剥：早期只剥了 🔥，
+           🌱 / 🍃 会被当名字的一部分，读回来象限就丢了。 */
+        var taskQuad = null;
+        if (/🔥/.test(s)) taskQuad = "iu";
+        else if (/🌱/.test(s)) taskQuad = "in";
+        else if (/🍃/.test(s)) taskQuad = "uu";
         var nm = s.replace(/⏱\s*\d+/g, " ")
-                  .replace(/📋/g, " ").replace(/@L\d+/g, " ").replace(/[🔥✅]/g, " ")
+                  .replace(/📋/g, " ").replace(/@L\d+/g, " ")
+                  .replace(/[🔥🌱🍃✅✓◐]/g, " ")
                   .replace(/\s+/g, " ").trim();
         if (!nm) return;
         cur = newItem(nm, null, false, false);
         if (taskMins) cur.mins = taskMins;
+        /* 把象限带进新任务；没有标记但名字像交付类的，沿用旧规则算重要紧急 */
+        if (taskQuad) {
+          cur.q = taskQuad;
+          cur.important = (taskQuad === "iu" || taskQuad === "in");
+        } else if (/(交付|截止|评审|汇报|答辩|发布|提交|deadline)/i.test(nm)) {
+          cur.q = "iu";
+          cur.important = true;
+        }
         cur._isTask = true;
         lastSubIdx = -1;
         /* 认领前面攒下的游离番茄（任务头之前的记录属于这个任务）。
