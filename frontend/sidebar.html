@@ -8117,6 +8117,7 @@
       /* 清空推送签名：让自动推送在浮层打开后立即生效 */
       try { if (window.__resetPushSig) window.__resetPushSig(); } catch(e){}
       window.__pvAlive = true;
+      window.__pvShownAt = Date.now();   /* 弹出现刻，给主动关闭判据做宽限 */
       var g = sideGeom();
       var dpr = window.devicePixelRatio || 1;
 
@@ -8159,13 +8160,31 @@
                这里每 30ms 判一次太频繁，浮层重绘或坐标细微误差
                都会让 ptrIn 短暂为 false，一旦误判就把 curCard 清掉，
                之后所有推送都被跳过 —— 看起来就是「编辑没反应」。 */
-            /* ⚠ 只在"没被标记为离开"时才采纳物理结果。
-               否则轮询会把刚置的 false 又改回 true，
-               表现就是"有时一直不隐藏"。 */
-            if (!window.__ptrLeft) {
-              window.__ptrPhysInside = !!r.ptrIn;
-            }
+            /* 物理结果始终采纳：Rust 是按真实光标位置 + 浮层矩形算的，
+               和事件时序无关，比任何前端标记都可靠。
+               它是 true 就说明光标确实在浮层里；false 就说明不在。 */
+            window.__ptrPhysInside = !!r.ptrIn;
             window.__pvAlive = !!r.alive;
+
+            /* 主动关闭：浮层开着、光标不在浮层里、也不在侧边栏卡片上
+               → 不管之前收到过什么事件，都该关掉。
+               这条判据能兜住"向右穿过浮层再离开"这种事件漏传的情况。 */
+            if (!r.ptrIn && curCard) {
+              /* ⚠ 只用「最后位置在不在卡片上」，不要看时间新鲜度 ——
+                 鼠标停在卡片上不动时不会产生 mousemove，
+                 按"500ms 内才算数"会把正常停留误判成离开，
+                 结果是浮层刚弹出就被关掉（看起来"浮层根本不出现"）。 */
+              var mx = window.__lastMouseX, my = window.__lastMouseY;
+              var onCard = false;
+              if (mx != null && my != null) {
+                try { onCard = (cardUnder(mx, my) === curCard); } catch(eC){}
+              }
+              /* 刚弹出的 800ms 内先不主动关，等事件走完 */
+              var young = window.__pvShownAt && (Date.now() - window.__pvShownAt < 800);
+              if (!onCard && !young) {
+                doHide();
+              }
+            }
           }
         }).catch(function(){});
       }, 60);
@@ -8437,10 +8456,12 @@
     scrollEl.addEventListener("mousemove", function(ev){
       window.__lastMouseX = ev.clientX;
       window.__lastMouseY = ev.clientY;
+      window.__lastMouseAt = Date.now();
     }, true);
     document.addEventListener("mousemove", function(ev){
       window.__lastMouseX = ev.clientX;
       window.__lastMouseY = ev.clientY;
+      window.__lastMouseAt = Date.now();
     }, true);
 
     scrollEl.addEventListener("mouseout", function(ev){

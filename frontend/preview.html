@@ -1075,13 +1075,25 @@
       lastBeat = now;
       reportPointer(true);
     }, true);
+    function leaveNow(){
+      if (wasIn) { wasIn = false; reportPointer(false); }
+    }
     document.addEventListener("mouseout", function(ev){
-      if (ev.relatedTarget) return;      /* 还在页面里 */
-      if (wasIn) { wasIn = false; reportPointer(false); }
+      var to = ev.relatedTarget;
+      /* 还在本页面内部 → 不算离开 */
+      if (to && to.nodeType === 1 && document.documentElement.contains(to)) return;
+      /* ⚠ 其余情况全算离开：relatedTarget 为空（移出窗口）、
+         或指向别的 document（跨窗口，最常见的就是从侧边栏挪出去）。
+         以前只判 relatedTarget 为空，向右穿过浮层再离开时
+         不上报离开，侧边栏就以为光标一直在浮层里。 */
+      leaveNow();
     }, true);
-    document.addEventListener("mouseleave", function(){
-      if (wasIn) { wasIn = false; reportPointer(false); }
-    }, true);
+    document.addEventListener("mouseleave", leaveNow, true);
+    /* 兜底：窗口失焦 / 切走时也当离开 */
+    window.addEventListener("blur", leaveNow);
+    document.addEventListener("visibilitychange", function(){
+      if (document.visibilityState === "hidden") leaveNow();
+    });
 
     /* ⚠ 不要"启动即回报 inside=true"。
        浮层是鼠标悬停时弹出的，此时光标还在侧边栏的卡片上，
