@@ -322,7 +322,13 @@ fn handle(mut stream: TcpStream) {
         ("POST", "/config") => {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
                 let api = v.get("api").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
-                let token = v.get("token").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                /* ⚠ 空 token 不覆盖已有的。
+                   前端只改地址、令牌框还空着时会传空串，
+                   照单全收会把已配好的令牌抹掉（之前真踩过这次坑）。 */
+                let mut token = v.get("token").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                if token.is_empty() {
+                    token = cfg().lock().map(|g| g.token.clone()).unwrap_or_default();
+                }
                 if !api.starts_with("http://") && !api.starts_with("https://") {
                     send_json(&mut stream, 400, "{\"ok\":false,\"error\":\"api 必须以 http:// 或 https:// 开头\"}");
                     return;

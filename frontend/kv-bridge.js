@@ -144,7 +144,9 @@
      原生 localStorage 在同源窗口之间有 storage 事件，
      换掉之后没了。业务里（主窗口 ↔ 侧边栏）靠它同步，
      所以这里手动发一个同形态的自定义事件。 */
-  function notify(k, v) {
+  /* 本窗口自己派发一次（原生 localStorage 就不会通知写入方自己，
+     但业务里有依赖"自己写的也收到"的地方，保持原样）。 */
+  function fireLocalStorageEvent(k, v) {
     try {
       var ev = new Event('storage');
       ev.key = k;
@@ -155,6 +157,53 @@
       window.dispatchEvent(ev);
     } catch (e) {}
   }
+
+  /* 跨窗口广播：Tauri 的事件是全局的，所有窗口都能收到。
+     用 __TAURI__.event.emit（实测可用）。 */
+  function tauriEvent() {
+    var T = window.__TAURI__;
+    return (T && T.event) || null;
+  }
+
+  function broadcast(k, v) {
+    var ev = tauriEvent();
+    if (!ev || !ev.emit) return;
+    try {
+      var p = ev.emit('kv-changed', { key: k, value: v });
+      if (p && p.catch) p.catch(function(){});
+    } catch (e) {}
+  }
+
+  function notify(k, v) {
+    fireLocalStorageEvent(k, v);
+    broadcast(k, v);
+  }
+
+  /* 收到别的窗口的广播 → 更新内存 + 派发本地 storage 事件 */
+  var _remoteBound = false;
+  (function bindRemote(){
+    var ev = tauriEvent();
+    if (!ev || !ev.listen) {
+      /* __TAURI__.event 还没注入，稍后重试 */
+      setTimeout(bindRemote, 500);
+      return;
+    }
+    if (_remoteBound) return;
+    _remoteBound = true;
+    ev.listen('kv-changed', function(e) {
+      var p = (e && e.payload) || {};
+      var k = p.key;
+      if (!k) return;
+      var v = p.value;
+      if (v === null || v === undefined || v === '') {
+        delete mem[k];
+      } else {
+        mem[k] = v;
+      }
+      /* 让业务里 window.addEventListener("storage", ...) 的代码照常响应 */
+      fireLocalStorageEvent(k, v);
+    });
+  })();
 
   /* ---- 启动：拉全量 + 迁移 ---- */
   var bootDone = false;

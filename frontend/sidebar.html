@@ -4315,15 +4315,36 @@
     };
   }
   /* 本地思源：写到「个人 / 日常记录 / 待办」下 */
+  /* 推送目标：笔记本名 + 文档根路径。
+     默认推到「个人 / 日常记录 / 待办」。
+     可以在主窗口「设置 → 思源笔记连接 → 推送目录」里改，
+     改完存在 dsh.worktable.pushPath.v1 里。 */
+  var PUSH_PATH_KEY = "dsh.worktable.pushPath.v1";
+  function pushPathCfg(){
+    var d = { nb: "个人", root: "/日常记录/待办" };
+    try {
+      var o = JSON.parse(localStorage.getItem(PUSH_PATH_KEY) || "{}");
+      if (o && typeof o.nb === "string" && o.nb.trim()) d.nb = o.nb.trim();
+      if (o && typeof o.root === "string") {
+        var r = o.root.trim();
+        if (!r) r = "/";
+        if (r.charAt(0) !== "/") r = "/" + r;
+        d.root = r.replace(/\/+$/, "") || "/";
+      }
+    } catch(e){}
+    return d;
+  }
+  /* 保留旧名字，其它地方还在用 */
   var LOCAL_NB_NAME = "个人";
   var LOCAL_ROOT = "/日常记录/待办";
   function localCfg(){
     var c = cfg();
+    var pp = pushPathCfg();
     return {
       base: String(c.base || "http://127.0.0.1:6806").trim().replace(/\/+$/, ""),
       token: String(c.token || "").trim(),
-      nbName: LOCAL_NB_NAME,     /* 指定笔记本 */
-      rootPath: LOCAL_ROOT       /* 文档根路径 */
+      nbName: pp.nb,             /* 笔记本名（可在设置里改） */
+      rootPath: pp.root          /* 文档根路径（可在设置里改） */
     };
   }
   /* 全局并发闸门：同一时刻最多 3 个远端请求，避免把服务器打挂 */
@@ -5247,8 +5268,17 @@
     var raw = readSnapshot();
     if (!raw || !raw.items || !raw.items.length) { todoHint("还没有待办可推送"); return Promise.resolve(); }
     var rc = remoteCfg();
-    if (!rc.base || !rc.token) { todoHint("服务器思源未配置（主窗口「设置」→ 周报数据源：地址 + 令牌）"); return Promise.resolve(); }
     var lc = localCfg();
+    /* 本地、云端各自判断。以前只看云端，没配云端就整个不推，
+       结果「只配了本机思源」的用户点推送毫无反应。 */
+    var hasLocal = !!(lc.base && lc.token);
+    var hasRemote = !!(rc.base && rc.token);
+    if (!hasLocal && !hasRemote) {
+      todoHint("思源未配置：主窗口「设置」填地址和令牌");
+      return Promise.resolve();
+    }
+    /* 没配的那一端传空，让下游的分端逻辑自己跳过 */
+    if (!hasRemote) rc = { base: "", token: "" };
     var only = onlyArr;
 
     var localCfgObj = {
@@ -5268,8 +5298,9 @@
       ? pushTodosTo(localCfgObj, true, "本地思源").catch(function(){ return { ok:0, fail:1 }; })
       : Promise.resolve({ ok:0, fail:0, skipped:true });
 
-    /* —— 云端：后台并行。用一条队列，免得同一时刻起两条链互相覆盖 —— */
-    enqueueCloud(cloudCfgObj, only);
+    /* —— 云端：后台并行。用一条队列，免得同一时刻起两条链互相覆盖。
+       没配云端就跳过（只配了本机思源是常见情形）。 */
+    if (hasRemote) enqueueCloud(cloudCfgObj, only);
 
     /* pushInFlight 只等本地：调用方拿到结果时就说明本地文档已经写好。
        云端继续在后台跑。 */

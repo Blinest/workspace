@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.6.2 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.6.4 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -1412,6 +1412,17 @@ html, body { margin: 0; padding: 0; }
               <label>API 令牌（思源设置 → 关于 → API 令牌）</label>
               <input id="apiToken" class="dshell-input lg-secret" type="password" placeholder="粘贴你的令牌" />
             </div>
+            <div style="height:8px"></div>
+            <div class="lg-field">
+              <label>推送目录（笔记本 / 路径）</label>
+              <div style="display:flex;gap:8px">
+                <input id="pushNb" class="dshell-input" placeholder="个人" style="flex:0 0 130px" />
+                <input id="pushRoot" class="dshell-input" placeholder="/日常记录/待办" style="flex:1 1 auto" />
+              </div>
+            </div>
+            <p class="lg-note" style="margin:6px 0 0">
+              待办文档推到哪个笔记本、哪个路径下。默认「个人 / 日常记录 / 待办」。改完自动保存，下次推送生效。
+            </p>
             <div style="height:12px"></div>
             <div class="lg-actions">
               <button id="btnTest" class="dshell-btn dshell-btnGhost">测试连接</button>
@@ -1603,7 +1614,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.6.2</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.6.4</span>
   </div>
 </div>
 
@@ -8419,6 +8430,40 @@ async function gradeAI(){
     });
 
     paint();
+  })();
+
+  /* ---------- 推送目录：笔记本 + 路径 ---------- */
+  (function(){
+    var K = "dsh.worktable.pushPath.v1";
+    var nbEl = document.getElementById("pushNb");
+    var rootEl = document.getElementById("pushRoot");
+    if (!nbEl || !rootEl) return;
+
+    function load(){
+      var d = { nb: "个人", root: "/日常记录/待办" };
+      try {
+        var o = JSON.parse(localStorage.getItem(K) || "{}");
+        if (o && typeof o.nb === "string" && o.nb.trim()) d.nb = o.nb;
+        if (o && typeof o.root === "string" && o.root.trim()) d.root = o.root;
+      } catch(e){}
+      return d;
+    }
+
+    function save(){
+      var nb = (nbEl.value || "").trim() || "个人";
+      var root = (rootEl.value || "").trim() || "/日常记录/待办";
+      if (root.charAt(0) !== "/") root = "/" + root;
+      root = root.replace(/\/+$/, "") || "/";
+      try { localStorage.setItem(K, JSON.stringify({ nb: nb, root: root })); } catch(e){}
+      var hint = document.getElementById("testResult");
+      if (hint) { hint.style.color = "#2f7a4f"; hint.textContent = "✓ 推送目录：" + nb + root; }
+    }
+
+    autoSave([nbEl, rootEl], save);
+
+    var d = load();
+    nbEl.value = d.nb;
+    rootEl.value = d.root;
   })();
 
   /* ---------- 本地数据库：显示信息 + 备份 ---------- */
