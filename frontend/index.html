@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.7.0 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.7.1 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -1661,7 +1661,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.0</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.1</span>
   </div>
 </div>
 
@@ -2193,94 +2193,119 @@ function pomoAdoptShared(){
    时间区间按「现在往前推 N 分钟」算，跟计时的记录格式一致。 */
 function openManualPomo(r, si, rowEl){
   if (!rowEl) return;
-  /* 已经有面板就关掉（再点一次 = 取消） */
-  var old = rowEl.querySelector('.lg-manualPomo');
-  if (old) { old.remove(); return; }
 
+  /* —— 默认分钟数：按这一步的预估时间均摊，取 5 的整数倍 —— */
   var mins = Math.max(5, Math.round((Number(r.mins) || 25) / Math.max(1, (r.subs||[]).length) / 5) * 5);
-  var box = document.createElement('div');
-  box.className = 'lg-pomoLive lg-manualPomo';
-  box.innerHTML = '<input class="lg-pomoMinIn" type="number" min="1" step="1" value="' + mins + '" title="分钟数">'
-    + '<span class="lg-pomoMinLbl">分钟</span>'
-    + '<input class="lg-pomoNote" placeholder="这一步做了什么…">'
-    + '<button class="lg-pomoStop lg-manualSave" title="保存这条记录">保存</button>';
-  /* 同样独立成行插在下面，别塞进行内把按钮挤走 */
-  if (rowEl.parentNode) rowEl.parentNode.insertBefore(box, rowEl.nextSibling);
-  else rowEl.appendChild(box);
 
-  var minIn = box.querySelector('.lg-pomoMinIn');
-  var noteIn = box.querySelector('.lg-pomoNote');
-  try { noteIn.focus(); } catch(e){}
+  /* ⚠ 一次点击即记录 / 再点即删除。
+     记下"刚刚由 ➕ 记的那条"（任务名 + 步骤 + 开始时间），
+     再点时如果它还在，就删掉它并返回。 */
+  window.__manualPomoMap = window.__manualPomoMap || {};
+  var mapKey = r.name + "::" + si;
+  var last = window.__manualPomoMap[mapKey];
+  var sn = null;
+  try { sn = JSON.parse(localStorage.getItem("dsh.worktable.todos.v1") || "null"); } catch(e){}
 
-  function doSave(){
-    var m = Math.round(Number(minIn.value));
-    if (!isFinite(m) || m <= 0) m = mins;
-    /* 不足 1 分钟不记录 */
-    if (m < 1) {
-      var tagBad = document.getElementById('routeTag');
-      if (tagBad) tagBad.textContent = '时长不足 1 分钟，不记录。';
-      try { minIn.focus(); minIn.select(); } catch(e){}
+  if (last && last.name === r.name && last.si === si && sn && Array.isArray(sn.items)) {
+    var recL = sn.items.filter(function(x){ return x.name === r.name; })[0];
+    var has = recL && Array.isArray(recL.logs)
+      ? recL.logs.filter(function(l){ return String(l.start) === String(last.start); })[0]
+      : null;
+    if (has) {
+      /* 删除这一条 */
+      recL.logs = recL.logs.filter(function(l){ return String(l.start) !== String(last.start); });
+      sn.at = Date.now();
+      sn.forcePush = Date.now();
+      sn.dirty = 0;
+      try { localStorage.setItem("dsh.worktable.todos.v1", JSON.stringify(sn)); } catch(eD){}
+      /* 内存里的 r 同步删 */
+      r.logs = (r.logs || []).filter(function(l){ return String(l.start) !== String(last.start); });
+      delete window.__manualPomoMap[mapKey];
+
+      /* 移除对应的 DOM 行 */
+      try {
+        var boxes = rowEl.parentNode
+          ? rowEl.parentNode.querySelectorAll(".lg-stepPomo")
+          : [];
+        for (var bi = 0; bi < boxes.length; bi++) {
+          var pls = boxes[bi].querySelectorAll(".lg-pl");
+          for (var pi = 0; pi < pls.length; pi++) {
+            if (pls[pi].getAttribute("data-start") === String(last.start)) {
+              pls[pi].remove();
+              if (!boxes[bi].children.length) boxes[bi].remove();
+              bi = boxes.length;
+              break;
+            }
+          }
+        }
+      } catch(eRm){}
+
+      try { score(); } catch(eSc){}
+      var tagDel = document.getElementById("routeTag");
+      if (tagDel) tagDel.textContent = "已撤销刚补记的 " + last.min + " 分钟";
       return;
     }
-    var txt = String(noteIn.value || '').trim();
-    var now = new Date();
-    var start = new Date(now.getTime() - m * 60000);
-    r.logs = r.logs || [];
-    var entry = { min: m, start: pomoFmtDT(start), end: pomoFmtDT(now), text: txt, si: si };
-    r.logs.push(entry);
-    /* 同时补进快照，保证侧边栏和两端文档都能拿到 */
-    try {
-      var sn = JSON.parse(localStorage.getItem("dsh.worktable.todos.v1") || "null");
-      if (sn && Array.isArray(sn.items)) {
-        var rec = sn.items.filter(function(x){ return x.name === r.name; })[0];
-        if (rec) {
-          rec.logs = (rec.logs || []).concat([entry]);
-          sn.at = Date.now();
-          sn.forcePush = Date.now();
-          sn.dirty = 0;
-          localStorage.setItem("dsh.worktable.todos.v1", JSON.stringify(sn));
-        }
-      }
-    } catch(eSv){}
-    box.remove();
-    /* 局部插入，不重绘整块（避免列表跳一下） */
-    var inserted = false;
-    try {
-      if (rowEl) {
-        var holder = rowEl.nextElementSibling;
-        if (!holder || !holder.classList || !holder.classList.contains('lg-stepPomo')) {
-          holder = document.createElement('div');
-          holder.className = 'lg-stepPomo';
-          rowEl.parentNode.insertBefore(holder, rowEl.nextSibling);
-        }
-        var pl = document.createElement('div');
-        pl.className = 'lg-pl';
-        /* 带上删除按钮：补错了要能删。
-           用 start 作为唯一标识（同一步同一时刻只会有一条）。 */
-        pl.innerHTML = '<span class="lg-plText">🍅' + m + '，' + escH(pomoFmtDT(start)) + '~' + escH(pomoFmtDT(now))
-          + ' ' + escH(txt) + '</span>'
-          + '<button class="lg-plDel" data-delpomo="' + escH(pomoFmtDT(start)) + '"'
-          + ' data-delpomo-name="' + escH(r.name) + '" title="删除这条记录">✕</button>';
-        holder.appendChild(pl);
-        inserted = true;
-      }
-    } catch(eIns2){}
-    if (!inserted) W();
-    try { score(); } catch(eSc2){}
-    var tag = document.getElementById('routeTag');
-    if (tag) tag.textContent = '已补记：' + m + ' 分钟' + (txt ? ' · ' + txt : '');
+    /* 那条已经不在了（被别处删掉），继续走新增 */
+    delete window.__manualPomoMap[mapKey];
   }
 
-  box.querySelector('.lg-manualSave').addEventListener('click', function(ev){
-    ev.stopPropagation();
-    doSave();
-  });
-  box.addEventListener('keydown', function(ev){
-    if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); doSave(); }
-    if (ev.key === 'Escape') { ev.stopPropagation(); box.remove(); }
-  });
-  /* 点面板内部不要让外层把步骤勾上/取消 */
-  box.addEventListener('click', function(ev){ ev.stopPropagation(); });
+  /* —— 新增一条 —— */
+  var now = new Date();
+  var start = new Date(now.getTime() - mins * 60000);
+  var entry = {
+    min: mins,
+    start: pomoFmtDT(start),
+    end: pomoFmtDT(now),
+    text: "",
+    si: si,
+    manual: true          /* 标记：由 ➕ 直接记的 */
+  };
+
+  r.logs = r.logs || [];
+  r.logs.push(entry);
+
+  /* 补进快照，保证侧边栏和两端文档都能拿到 */
+  try {
+    var sn2 = JSON.parse(localStorage.getItem("dsh.worktable.todos.v1") || "null");
+    if (sn2 && Array.isArray(sn2.items)) {
+      var rec2 = sn2.items.filter(function(x){ return x.name === r.name; })[0];
+      if (rec2) {
+        rec2.logs = (rec2.logs || []).concat([entry]);
+        sn2.at = Date.now();
+        sn2.forcePush = Date.now();
+        sn2.dirty = 0;
+        localStorage.setItem("dsh.worktable.todos.v1", JSON.stringify(sn2));
+      }
+    }
+  } catch(eSv){}
+
+  window.__manualPomoMap[mapKey] = { name: r.name, si: si, start: entry.start, min: mins };
+
+  /* 插入 DOM（不重绘整块，避免列表跳一下） */
+  var inserted = false;
+  try {
+    if (rowEl) {
+      var holder = rowEl.nextElementSibling;
+      if (!holder || !holder.classList || !holder.classList.contains("lg-stepPomo")) {
+        holder = document.createElement("div");
+        holder.className = "lg-stepPomo";
+        rowEl.parentNode.insertBefore(holder, rowEl.nextSibling);
+      }
+      var pl = document.createElement("div");
+      pl.className = "lg-pl";
+      pl.setAttribute("data-start", entry.start);
+      pl.innerHTML = '<span class="lg-plText">🍅' + mins + '，'
+        + escH(pomoFmtDT(start)) + '~' + escH(pomoFmtDT(now))
+        + ' <span style="color:#9a9384">（点 ➕ 可撤销）</span></span>';
+      holder.appendChild(pl);
+      inserted = true;
+    }
+  } catch(eIns){}
+  if (!inserted) { try { W(); } catch(eW){} }
+
+  try { score(); } catch(eSc2){}
+  var tag = document.getElementById("routeTag");
+  if (tag) tag.textContent = "已补记 " + mins + " 分钟（再点一次 ➕ 可撤销）";
 }
 
 /* ===== 步骤进度（百分比）=====

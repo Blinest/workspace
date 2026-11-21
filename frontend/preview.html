@@ -557,6 +557,10 @@
   .edt{ flex:1 1 auto; min-width:0; cursor:text; border-bottom:0.9px dashed transparent; }
   .edt:hover{ border-bottom-color:#c9c1ae; }
   .edt[contenteditable="true"]{ outline:0.9px solid var(--brand); background:#fff; border-radius:2.8px; padding:0 1.9px; }
+  /* 预览里不显示删除按钮：这里的卡片是只读展示 + 少量操作，
+   删除类动作统一到侧边栏做，避免误点。
+   （DOM 里还有，只是不显示；不影响侧边栏自己的渲染） */
+  .delBtn{ display:none !important; }
   .delBtn{ flex:none; border:0; background:transparent; color:#6b6458; cursor:pointer;
     font-size:9.5px; line-height:1.2; padding:0 1.9px; font-family:inherit; }
   .delBtn:hover{ color:#c0392b; }

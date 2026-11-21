@@ -935,7 +935,9 @@ fn ptr_really_inside() -> bool {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    now.saturating_sub(at) < 2000
+    /* 400ms 只用于兜底 IPC 抖动。正常路径是前端收到 mouseout
+       立刻 preview_pointer(false)，PTR_INSIDE 直接变 false。 */
+    now.saturating_sub(at) < 400
 }
 
 /// 预览窗是否真的存在（前端用它校正 curCard）
