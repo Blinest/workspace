@@ -8166,27 +8166,17 @@
             window.__ptrPhysInside = !!r.ptrIn;
             window.__pvAlive = !!r.alive;
 
-            /* 主动关闭：浮层开着、光标不在浮层里、也不在侧边栏卡片上
-               → 不管之前收到过什么事件，都该关掉。
-               这条判据能兜住"向右穿过浮层再离开"这种事件漏传的情况。 */
-            /* 只在「鼠标确实已经不在卡片上」时才主动关。
+            /* ⚠ 这里**不做**主动关闭判断。
 
-               怎么确认"确实不在"：
-                 · 侧边栏最近 1 秒内收到过 mousemove（说明鼠标还在侧边栏里）
-                 且 那个位置不在 curCard 上 → 真的移开了，关。
-               __lastMouse 一旦超过 1 秒没更新，说明鼠标早已离开侧边栏
-               （进了浮层或去了别处），那个坐标是冻结的旧值，不可信 ——
-               这种情况交给浮层的 preview-pointer(false) 来关。 */
-            if (curCard && !r.ptrIn) {
-              var mt = window.__lastMouseAt || 0;
-              var freshMove = mt && (Date.now() - mt < 1000);
-              if (freshMove) {
-                var mx2 = window.__lastMouseX, my2 = window.__lastMouseY;
-                var onCard2 = false;
-                try { onCard2 = (cardUnder(mx2, my2) === curCard); } catch(eC){}
-                if (!onCard2) doHide();
-              }
-            }
+               浮层弹出时鼠标本来还在卡片上，ptrIn 必然是 false ——
+               拿这个判据去"确认鼠标不在卡片上"等于要求"浮层一出现
+               鼠标就必须已经在浮层里"，否则立刻关掉。
+               实测会反复关掉刚弹出的浮层（表现为浮层打不开 / 编辑不了）。
+
+               关闭只由两条事件触发，都在下面：
+                 · mouseout / mouseleave
+                 · preview-pointer(false)
+               它们会走 scheduleHide，那里有 ptrReallyInside 守卫。 */
           }
         }).catch(function(){});
       }, 60);
