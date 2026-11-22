@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.7.10 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.7.11 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -1689,7 +1689,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.10</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.11</span>
   </div>
 </div>
 
@@ -8782,6 +8782,13 @@ async function gradeAI(){
     var wantOn = !!appbarChk.checked;
     invoke("appbar_set", { on: wantOn }).then(function(){
       try { localStorage.setItem("dsh.worktable.appbar.v1", wantOn ? "1" : "0"); } catch(e){}
+      /* 同时写标记文件：Rust 启动时靠它恢复占位。
+         主窗口常是隐藏的，只靠 localStorage + 前端定时器不保险。 */
+      try {
+        if (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) {
+          window.__TAURI_INTERNALS__.invoke("appbar_save_flag", { on: wantOn ? "1" : "0" }).catch(function(){});
+        }
+      } catch(eF){}
       if (hkResult) hkResult.textContent = wantOn ? "✓ 已开启占位" : "✓ 已关闭占位";
     }).catch(function(e){
       if (hkResult) hkResult.textContent = "✕ " + ((e && e.message) || e);
@@ -8822,12 +8829,10 @@ async function gradeAI(){
     });
   }
 
-  /* 启动时按上次的设置恢复占位状态 */  /* 启动时按上次的设置恢复占位状态 */
-  try {
-    if (localStorage.getItem("dsh.worktable.appbar.v1") === "1") {
-      setTimeout(function(){ invoke("appbar_set", { on: true }).catch(function(){}); }, 2500);
-    }
-  } catch(e){}
+  /* 启动时的占位恢复**由 Rust 侧统一处理**（读 appbar.flag）。
+     ⚠ 这里不要再 invoke("appbar_set")：会和 Rust 的启动恢复重复调用，
+     第二次调用时窗口已经在占位区外侧、同时又重建占位区，
+     结果是窗口被系统推走、占位区被撤销（实测工作区从 1360 变回 2560）。 */
 
   /* ---- 全部快捷键一览 ----
      把散在代码里的快捷键集中列出来，用户不用翻文档。

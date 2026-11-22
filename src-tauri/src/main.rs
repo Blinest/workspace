@@ -13,6 +13,22 @@ mod kvstore;
 
 use tauri::Manager;
 
+/// 读用户是否开着「占住屏幕边缘」。
+///
+/// 开关存在本地库，Rust 侧没有直接读库的通道，
+/// 所以前端每次切换时顺手写一个标记文件（appbar.flag，内容 "1"/"0"）。
+/// 启动时读它即可 —— 比等前端 invoke 稳（主窗口隐藏时定时器不一定跑）。
+fn sidebar_wants_appbar(app: &tauri::AppHandle) -> bool {
+    use tauri::Manager;
+    if let Ok(dir) = app.path().app_config_dir() {
+        let p = dir.join("appbar.flag");
+        if let Ok(txt) = std::fs::read_to_string(p) {
+            return txt.trim() == "1";
+        }
+    }
+    false
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -39,6 +55,7 @@ fn main() {
             sidebar::get_hotkey,
             sidebar::set_hotkey,
             appbar::appbar_set,
+            appbar::appbar_save_flag,
             dragdrop::take_dropped_files,
             dragdrop::read_file_base64,
             dragdrop::drag_state,
@@ -111,6 +128,27 @@ fn main() {
             sidebar::spawn_workarea_watcher(handle.clone());
             // 托管系统拖放（WebView2 会拦截 HTML 拖放事件）
             dragdrop::attach(&handle);
+            /* ⚠ 启动时在 Rust 侧恢复「占住屏幕边缘」。
+               只靠前端 invoke 不可靠：主窗口常常是隐藏的，
+               隐藏窗口里的定时器不一定跑 —— 于是开关记录着 1
+               却从来没真正注册过占位（「设置里开着，但别的应用不让位」）。
+
+               ⚠ 顺序：等侧边栏**先落位**，再建占位区。
+               反过来（先建占位区再去摆窗口）会把窗口推到别处。 */
+            {
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(2000));
+                    if !sidebar_wants_appbar(&h) {
+                        return;
+                    }
+                    if let Some(w) = h.get_webview_window(sidebar::LABEL) {
+                        if w.is_visible().unwrap_or(false) {
+                            let _ = appbar::set_enabled_late(&h, true);
+                        }
+                    }
+                });
+            }
             // 后台拉起 3921 / 3923 / 3918；已在监听则跳过，失败只记日志不影响主窗口
             let _ = services::start_all();
             // 之后若某个服务意外退出，30s 内自动补起来

@@ -17,11 +17,11 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
-struct Rect {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
 }
 
 #[repr(C)]
@@ -93,18 +93,50 @@ fn _unused() {}
 
 /// 把窗口所在的屏幕边缘登记为 AppBar 占位。
 ///
-/// `edge` 传 `ABE_RIGHT` 或 `ABE_LEFT`；`rect` 是窗口的物理像素矩形。
+/// 把「侧边栏窗口矩形」换算成「真正的占位区矩形」。
+///
+/// 【Windows 硬限制（实测确认，别再试别的放法）】
+/// **任何窗口都不能停留在自己所属 AppBar 的占位区里。**
+/// 实测：占位区 [1960,2560] 建好后，把宿主窗口 SetWindowPos 到那块，
+///       150ms 内就被系统推到 1367。所以占位区不能和窗口重叠。
+///
+/// 【放法】占位区放在侧边栏**内侧**（朝屏幕中心那一侧），宽度 = 侧边栏宽：
+///
+///   贴右：  其他窗口 ... │ 占位区(600) │ 侧边栏(600) │ 屏幕右边
+///   贴左：  屏幕左边 │ 侧边栏(600) │ 占位区(600) │ ... 其他窗口
+///
+/// 实测效果：侧边栏纹丝不动，其他应用最大化时自动缩到占位区外侧。
+fn occupy_rect(edge: u32, win_rect: Rect) -> Rect {
+    let w = (win_rect.right - win_rect.left).max(1);
+    let top = win_rect.top;
+    let bottom = win_rect.bottom;
+
+    if edge == ABE_RIGHT {
+        Rect {
+            left: win_rect.left - w,
+            top,
+            right: win_rect.left,
+            bottom,
+        }
+    } else {
+        Rect {
+            left: win_rect.right,
+            top,
+            right: win_rect.right + w,
+            bottom,
+        }
+    }
+}
+
+/// `edge` 传 `ABE_RIGHT` 或 `ABE_LEFT`；`rect` 是窗口的物理像素矩形
+/// （内部会换算成「内侧的占位区」，见 occupy_rect）。
 ///
 /// ⚠ 换边（左 ↔ 右）时必须先 `ABM_REMOVE` 再 `ABM_NEW`：
 /// 一个 hwnd 只能注册一条边，直接 NEW 会失败，表现为
 /// 「贴到另一边后其他应用不再让位」。
 ///
 /// ⚠⚠ **这里绝对不能再去 set_position / set_size 窗口。**
-/// 以前会按 ABM_QUERYPOS 的结果摆窗口，但 QUERYPOS 会把「自己已经
-/// 占掉的那条边」也算进扣减里，于是每调一次位置就被推一段：
-///   吸附 → register → 窗口被推 → 用户看到的「左右来回跳」
-///   开启占位 → 同一套逻辑再跑一遍 → 还是跳
-/// 现在改成：**AppBar 只负责登记占位矩形，窗口位置完全由吸附逻辑决定。**
+/// AppBar 只负责登记占位区，窗口位置完全由吸附逻辑决定。
 pub fn register(win: &WebviewWindow, edge: u32, rect: Rect) -> bool {
     let Some(hwnd) = hwnd_of(win) else {
         eprintln!("[appbar] 拿不到 HWND，跳过注册");
@@ -125,6 +157,9 @@ pub fn register(win: &WebviewWindow, edge: u32, rect: Rect) -> bool {
         );
         return false;
     }
+
+    /* ⚠ 换算成「侧边栏内侧的占位区」，避免与窗口重叠被系统推走 */
+    let rect = occupy_rect(edge, rect);
 
     /* 已经注册过：如果边没变，只更新位置；变了就整体重来 */
     let was = *REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
@@ -176,6 +211,9 @@ pub fn update(win: &WebviewWindow, edge: u32, rect: Rect) {
     {
         return;
     }
+    /* ⚠ 同样要换算成「侧边栏内侧的占位区」 */
+    let rect = occupy_rect(edge, rect);
+
     /* 换边不算「更新」，交给 register 走完整流程 */
     let cur_edge = *CUR_EDGE.lock().unwrap_or_else(|e| e.into_inner());
     if cur_edge != edge {
@@ -254,7 +292,8 @@ pub fn resync(app: &AppHandle) {
         *last = Some(r);
     }
 
-    let e = edge_of(&win);
+    /* 用窗口矩形本身判边，不依赖 current_monitor（贴边跨屏时会判错） */
+    let e = edge_from_rect(&win, r);
     register(&win, e, r);
 }
 
@@ -305,6 +344,52 @@ pub fn edge_of(win: &WebviewWindow) -> u32 {
 /// edge_of 的滞回记忆（避免临界位置左右翻）
 static CUR_EDGE_FOR_EDGE: Mutex<u32> = Mutex::new(ABE_RIGHT);
 
+/// 取一个「屏幕外」的位置，用来临时停放侧边栏。
+/// 建占位区之前需要先把它挪开，绕开系统「宿主窗口不能在占位区内」的检查。
+fn offshore_rect(win: &WebviewWindow, r: Rect) -> Rect {
+    let (ml, mt) = match crate::sidebar::pick_monitor_for(win) {
+        Some(m) => {
+            let p = m.position();
+            (p.x, p.y)
+        }
+        None => (0, 0),
+    };
+    Rect {
+        left: ml - (r.right - r.left) - 400,
+        top: mt,
+        right: ml - 400,
+        bottom: r.bottom,
+    }
+}
+
+/// 由「窗口矩形」直接判断它贴的是哪一侧（不依赖 current_monitor）。
+///
+/// ⚠ 用 current_monitor 的版本（edge_of）在窗口贴边、跨屏边界时会判错，
+/// 结果占位区被建到反方向 —— 表现为「侧边栏贴左边，却让右边空出一块」。
+/// 这里只比「窗口左沿到屏左」和「窗口右沿到屏右」哪个更小。
+fn edge_from_rect(win: &WebviewWindow, r: Rect) -> u32 {
+    let (ml, mr) = match crate::sidebar::pick_monitor_for(win) {
+        Some(m) => {
+            let p = m.position();
+            let s = m.size();
+            (p.x as i64, p.x as i64 + s.width as i64)
+        }
+        None => (0, 2560),
+    };
+    let dist_l = (r.left as i64 - ml).abs();
+    let dist_r = (mr - r.right as i64).abs();
+    if dist_l <= dist_r { ABE_LEFT } else { ABE_RIGHT }
+}
+
+/// 启动时迟到调用：等侧边栏**已经落位**后再建占位区。
+///
+/// 与 set_enabled 的区别只在于注释里的时序要求：
+/// 调用它之前侧边栏必须已经在最终位置（启动流程里我们会先等 2 秒）。
+pub fn set_enabled_late(app: &AppHandle, on: bool) -> Result<(), String> {
+    set_enabled(app, on);
+    Ok(())
+}
+
 /// 给外部（命令）用：注册 / 取消
 pub fn set_enabled(app: &AppHandle, on: bool) {
     set_wanted(on);
@@ -319,10 +404,50 @@ pub fn set_enabled(app: &AppHandle, on: bool) {
              2) 然后用它当前的真实矩形登记占位
            注意校验「矩形是否安全」交给 register 里的安全闸，
            这里不做任何 set_position / 吸附动画。 */
+        /* ⚠ 幂等：已经注册过、且窗口还在同一个位置，就什么都不做。
+           重复调用会走一遍「挪开→建占位→摆回」，实测量测期间窗口会闪一下，
+           而且第二次调用时窗口已经在占位区外侧，重建会把它推走。 */
+        if appbar_is_on() {
+            if let (Some(prev), Some(cur)) = (
+                *LAST_RECT.lock().unwrap_or_else(|e| e.into_inner()),
+                window_rect(&win),
+            ) {
+                if prev.left == cur.left && prev.top == cur.top
+                    && prev.right == cur.right && prev.bottom == cur.bottom
+                {
+                    return;
+                }
+            }
+        }
+
         let _ = crate::sidebar::ensure_on_screen(app, &win);
         if let Some(r) = window_rect(&win) {
-            let e = edge_of(&win);
+            /* ⚠ 边必须由**窗口实际贴在哪一侧**决定，不能靠 current_monitor
+               （窗口贴边时可能跨屏，导致判错边，占位区建到反方向去）。 */
+            let e = edge_from_rect(&win, r);
+
+            /* ⚠⚠ 顺序：**先把窗口临时挪开，再建占位区，最后把窗口摆回去。**
+               实测（高频采样）：
+                 · 窗口已经在 1960 时直接建占位区 → 窗口 200ms 内被推到 760，再推到 0
+                 · 先把窗口藏到屏幕外 → 建占位区 → 把窗口摆到占位区外侧 → 纹丝不动
+               原因是系统在 SETPOS 时会检查「宿主窗口是否落在占位区内」，
+               落在里面就把它推出去。先挪开就绕过了这个检查。 */
+            let win_w = (r.right - r.left).max(1);
+            let parked = r;                       /* 记住原位置，稍后摆回去 */
+            let off = offshore_rect(&win, r);
+
+            /* 1) 挪到屏幕外（此时没有占位区，不会被推） */
+            let _ = win.set_position(tauri::PhysicalPosition::new(off.left, off.top));
+            std::thread::sleep(std::time::Duration::from_millis(60));
+
+            /* 2) 建占位区（按原位置的边和矩形算） */
             register(&win, e, r);
+            std::thread::sleep(std::time::Duration::from_millis(120));
+
+            /* 3) 摆回原位 */
+            let _ = win.set_position(tauri::PhysicalPosition::new(parked.left, parked.top));
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            let _ = win_w;
         }
     } else {
         unregister(&win);
@@ -335,4 +460,32 @@ pub fn set_enabled(app: &AppHandle, on: bool) {
 pub fn appbar_set(app: AppHandle, on: bool) -> Result<String, String> {
     set_enabled(&app, on);
     Ok(if on { "on".into() } else { "off".into() })
+}
+
+/// 当前是否真的在占位（用户开着 且 已注册）。
+pub fn appbar_is_on() -> bool {
+    is_wanted() && *REGISTERED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 用户是否开着「占住屏幕边缘」（只看意图，不看是否已注册）。
+pub fn is_wanted_pub() -> bool {
+    is_wanted()
+}
+
+/// 只设置「想占位」的意图，不碰窗口。启动恢复用。
+pub fn set_wanted_only(on: bool) {
+    set_wanted(on);
+}
+
+/// 前端切换开关时调用：写标记文件，供下次启动恢复。
+///
+/// ⚠ 为什么需要文件：主窗口常常是隐藏的，隐藏窗口里的定时器不一定跑，
+/// 光靠前端 invoke 会出现「设置里开着，但重启后别人不让位」。
+#[tauri::command]
+pub fn appbar_save_flag(app: AppHandle, on: String) -> Result<(), String> {
+    use tauri::Manager;
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::write(dir.join("appbar.flag"), if on == "1" { "1" } else { "0" })
+        .map_err(|e| e.to_string())
 }

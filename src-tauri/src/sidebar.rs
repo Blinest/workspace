@@ -382,6 +382,10 @@ fn primary_work_area() -> Option<RECT> {
 /// ⚠ 规则见 dock_right 里的注释：窗口 60% 以上落在某块屏内才认那块屏，
 /// 否则一律用主屏。压在两屏交界上时，current_monitor() 会在主屏/副屏之间
 /// 随机切换，导致贴边位置在 1960 和 4560 之间来回跳 —— 这就是「左右跳动」。
+pub fn pick_monitor_for(win: &WebviewWindow) -> Option<Monitor> {
+    pick_monitor(win)
+}
+
 fn pick_monitor(win: &WebviewWindow) -> Option<Monitor> {
     let primary = win.primary_monitor().ok().flatten();
     let picked = (|| -> Option<Monitor> {
