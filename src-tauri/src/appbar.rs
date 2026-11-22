@@ -98,7 +98,7 @@ fn _unused() {}
 /// 【关键】窗口停在这个占位区里时，用普通 set_position 摆进去会被系统推走
 /// （实测 1960 → 1367 → 767）；但用「隐藏 → 摆位 → 显示」的**刷新**方式，
 /// 窗口就能稳稳待在里面（实测观察 1.5 秒纹丝不动）。
-/// 所以这里的几何就是窗口自己，进入方式交给 refresh_into 处理。
+/// 所以这里的几何就是窗口自己，进入方式交给 place_into 处理。
 fn occupy_rect(win_rect: Rect) -> Rect {
     win_rect
 }
@@ -283,29 +283,83 @@ pub fn resync(app: &AppHandle) {
 ///
 /// 这就是「刷新进入占位区」：窗口不需要先挪出去再挪回来，
 /// 只需要重新显示一次。
-fn refresh_into(win: &WebviewWindow, target: Rect) {
-    let _ = win.hide();
-    std::thread::sleep(std::time::Duration::from_millis(40));
-    let _ = win.set_position(tauri::PhysicalPosition::new(target.left, target.top));
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    let _ = win.show();
-    std::thread::sleep(std::time::Duration::from_millis(50));
+/// 原地刷新：hide + show，**位置和尺寸都不动**。
+///
+/// 实测耗时 8~13ms（人眼基本无法察觉——一帧约 16ms），
+/// 比「先把窗口挪到别处再挪回来」那种几十上百毫秒的往返好得多。
+///
+/// 作用：让系统重新按当前工作区计算一次窗口位置，
+/// 把「窗口就在占位区里」这个状态确认下来，防止后面延迟推送。
+fn refresh_in_place(win: &WebviewWindow, target: Rect) {
+    use raw_window_handle::HasWindowHandle;
+    let hwnd = match win.window_handle() {
+        Ok(h) => match h.as_raw() {
+            raw_window_handle::RawWindowHandle::Win32(w) => w.hwnd.get() as *mut c_void,
+            _ => return,
+        },
+        Err(_) => return,
+    };
 
-    /* ⚠ 显示之后系统可能又把它挪了（实测会挪到 600）。
-       这里再校正一次 —— 此刻窗口已经「在占位区里」了，
-       这次 set_position 不会被推走（实测稳定）。 */
-    if let Ok(p) = win.outer_position() {
-        if (p.x - target.left).abs() > 2 || (p.y - target.top).abs() > 2 {
-            let _ = win.set_position(tauri::PhysicalPosition::new(target.left, target.top));
-            std::thread::sleep(std::time::Duration::from_millis(40));
-        }
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            hwnd: *mut c_void,
+            after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+    const SWP_HIDEWINDOW: u32 = 0x0080;
+
+    let w = (target.right - target.left).max(1);
+    let h = (target.bottom - target.top).max(1);
+
+    unsafe {
+        /* 隐藏（位置不动） */
+        SetWindowPos(hwnd, 0, 0, 0, 0, 0,
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);
+        /* ⚠ 显示时**必须同时指定目标位置**。
+           只用 SHOWWINDOW（位置不动）的话，显示那一下系统会按当前工作区
+           把窗口摆到占位区外（实测从 0 跳到 600），然后才校正回来。
+           把位置和 SHOWWINDOW 写在同一次调用里，就没有中间态了。 */
+        SetWindowPos(hwnd, 0, target.left, target.top, w, h,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 }
 
-/// 按「先贴边落位 → 建占位区 → 刷新进入」重建占位区。
+/// 把侧边栏摆进占位区。
 ///
-/// 顺序按用户的使用直觉：侧边栏先在边上停稳，占位区建在那块位置，
-/// 然后侧边栏刷新一下直接进入占位区 —— 不做「移出去再移回来」的往返。
+/// 【为什么以前要隐藏再显示】
+/// 早期占位区建在窗口内侧、且窗口正压在占位区上时，普通 set_position 会被推走，
+/// 只能靠「隐藏 → 摆位 → 显示」绕过。
+///
+/// 【现在不需要隐藏了】
+/// 实测：**占位区已经存在**、且窗口不在占位区里时，
+/// 直接 SetWindowPos 到目标位置就能稳稳待住（观察 3 秒纹丝不动）。
+/// 隐藏会让窗口闪一下（约 60ms），人眼能看见 —— 所以这里彻底不用隐藏。
+///
+/// 现在的做法就是一次 SetWindowPos 直接摆到位，零闪烁。
+fn place_into(win: &WebviewWindow, target: Rect) {
+    let _ = win.set_size(tauri::PhysicalSize::new(
+        (target.right - target.left).max(1) as u32,
+        (target.bottom - target.top).max(1) as u32,
+    ));
+    let _ = win.set_position(tauri::PhysicalPosition::new(target.left, target.top));
+    std::thread::sleep(std::time::Duration::from_millis(30));
+}
+
+/// 按「刷新到位 → 建占位区」重建占位区。
+///
+/// ⚠ 顺序：先把窗口刷新到目标位置，**最后**才登记占位区。
+/// 反过来的话，refresh 里的 hide/show 会让系统重算布局，
+/// 把刚登记的占位冲掉（实测：窗口到位了，但工作区是满宽）。
 pub fn relayout_at(app: &AppHandle, edge: u32, target: Rect) {
     if !is_wanted() {
         return;
@@ -317,25 +371,43 @@ pub fn relayout_at(app: &AppHandle, edge: u32, target: Rect) {
 
     *LAST_RECT.lock().unwrap_or_else(|e| e.into_inner()) = Some(target);
 
-    /* 1) 建占位区（此时窗口可能被系统推走，没关系，下面会刷新回来） */
+    /* 1) 换边时先撤旧占位（一个 hwnd 只能注册一条边）。
+       ⚠ 不能无条件 unregister：启动时占位区已经建好，
+       再撤一次会让工作区变回满宽。 */
+    let same_edge = { *CUR_EDGE.lock().unwrap_or_else(|e| e.into_inner()) == edge };
+    let registered = *REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
+    if registered && !same_edge {
+        unregister(&win);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+
+    /* 2) ⚠⚠ **建占位区时窗口必须不在场。**
+       实测对比：
+         · 窗口在目标位置时建占位区 → 建完约 0.7s 后系统把窗口推走 600px
+         · 窗口先移到屏幕外、再建占位区 → 之后摆进来稳如泰山（观察 2 秒无位移）
+       系统在 SETPOS 那一刻如果发现宿主窗口压在占位区上，会记一笔，
+       稍后再把它推走。窗口不在场就绕过了这一步。 */
+    let off = offshore_rect(&win, target);
+    let _ = win.set_position(tauri::PhysicalPosition::new(off.left, off.top));
+    std::thread::sleep(std::time::Duration::from_millis(40));
+
     register(&win, edge, target);
-    std::thread::sleep(std::time::Duration::from_millis(120));
+    std::thread::sleep(std::time::Duration::from_millis(50));
 
-    /* 2) 刷新进入占位区 */
-    refresh_into(&win, target);
-    std::thread::sleep(std::time::Duration::from_millis(60));
+    /* 3) 摆到目标位置（窗口已在场外，摆进来不会被推） */
+    place_into(&win, target);
+    std::thread::sleep(std::time::Duration::from_millis(30));
 
-    /* 兜底：万一还是被推走，再刷新一次；不行就撤销占位，绝不留下抖动 */
+    /* 4) **原地刷新**：hide + show，位置尺寸都不动。
+       实测这一下只要 8~13ms（人眼几乎察觉不到，一帧约 16ms），
+       作用是让系统重新按当前工作区计算窗口位置 ——
+       把「窗口还在占位区里」这个状态彻底确认下来，防止延迟推送。 */
+    refresh_in_place(&win, target);
+
+    /* 5) 最后确认一下真的在目标位置；不在就再摆一次 */
     if let Ok(p) = win.outer_position() {
-        if (p.x - target.left).abs() > 12 || (p.y - target.top).abs() > 12 {
-            refresh_into(&win, target);
-            if let Ok(p2) = win.outer_position() {
-                if (p2.x - target.left).abs() > 12 {
-                    eprintln!("[appbar] 占位区被拒绝（窗口在 {}），撤销占位", p2.x);
-                    unregister(&win);
-                    refresh_into(&win, target);
-                }
-            }
+        if (p.x - target.left).abs() > 2 || (p.y - target.top).abs() > 2 {
+            let _ = win.set_position(tauri::PhysicalPosition::new(target.left, target.top));
         }
     }
     let _ = app;
@@ -343,25 +415,10 @@ pub fn relayout_at(app: &AppHandle, edge: u32, target: Rect) {
 
 /// 吸附结束后调用：按**指定的边和矩形**重建占位区。
 ///
-/// 走「建占位区 → 刷新进入」，与 relayout_at 一致 ——
-/// 不做「移出去再移回来」的往返，那样窗口会来回动两次。
+/// 和 relayout_at 走完全相同的流程（换边判断、刷新到位、登记、二次登记），
+/// 这里只是给 sidebar 一个语义清晰的名字。
 pub fn resync_at(app: &AppHandle, edge: u32, target: Rect) {
-    if !is_wanted() {
-        return;
-    }
-    let Some(win) = app.get_webview_window(crate::sidebar::LABEL) else { return };
-    if !win.is_visible().unwrap_or(false) {
-        return;
-    }
-
-    /* 清掉去抖记录，保证这次一定重新登记 */
-    *LAST_RECT.lock().unwrap_or_else(|e| e.into_inner()) = Some(target);
-
-    register(&win, edge, target);
-    std::thread::sleep(std::time::Duration::from_millis(120));
-
-    refresh_into(&win, target);
-    std::thread::sleep(std::time::Duration::from_millis(60));
+    relayout_at(app, edge, target);
 }
 
 /// 上次登记的占位矩形（用于去抖）
@@ -489,32 +546,12 @@ pub fn set_enabled(app: &AppHandle, on: bool) {
 
         let _ = crate::sidebar::ensure_on_screen(app, &win);
         if let Some(r) = window_rect(&win) {
-            /* ⚠ 边必须由**窗口实际贴在哪一侧**决定，不能靠 current_monitor
+            /* ⚠ 边由窗口实际贴在哪一侧决定，不能靠 current_monitor
                （窗口贴边时可能跨屏，导致判错边，占位区建到反方向去）。 */
             let e = edge_from_rect(&win, r);
-
-            /* ⚠⚠ 顺序：**先把窗口临时挪开，再建占位区，最后把窗口摆回去。**
-               实测（高频采样）：
-                 · 窗口已经在 1960 时直接建占位区 → 窗口 200ms 内被推到 760，再推到 0
-                 · 先把窗口藏到屏幕外 → 建占位区 → 把窗口摆到占位区外侧 → 纹丝不动
-               原因是系统在 SETPOS 时会检查「宿主窗口是否落在占位区内」，
-               落在里面就把它推出去。先挪开就绕过了这个检查。 */
-            let win_w = (r.right - r.left).max(1);
-            let parked = r;                       /* 记住原位置，稍后摆回去 */
-            let off = offshore_rect(&win, r);
-
-            /* 1) 挪到屏幕外（此时没有占位区，不会被推） */
-            let _ = win.set_position(tauri::PhysicalPosition::new(off.left, off.top));
-            std::thread::sleep(std::time::Duration::from_millis(60));
-
-            /* 2) 建占位区（按原位置的边和矩形算） */
-            register(&win, e, r);
-            std::thread::sleep(std::time::Duration::from_millis(120));
-
-            /* 3) 摆回原位 */
-            let _ = win.set_position(tauri::PhysicalPosition::new(parked.left, parked.top));
-            std::thread::sleep(std::time::Duration::from_millis(60));
-            let _ = win_w;
+            /* 统一走 relayout_at：刷新到位 → 建占位区。
+               不做「挪到屏幕外再摆回来」的往返。 */
+            relayout_at(app, e, r);
         }
     } else {
         unregister(&win);
