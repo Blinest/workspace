@@ -1259,9 +1259,25 @@ pub fn spawn_preview_thread(app: AppHandle) {
                            改为跑一段自愈脚本：
                              1. 先调 __reload()（重新读 payload 文件并渲染）
                              2. 顺便把面板状态也同步一次
-                           这段在预览线程里执行，不占 IPC 线程。 */
+                           这段在预览线程里执行，不占 IPC 线程。
+
+                           ⚠⚠ 这里原来写的是 `if w.is_visible().is_ok()`。
+                           is_visible() 返回 Result<bool>：
+                             Ok(true)  窗口可见
+                             Ok(false) 窗口已不可见
+                             Err(_)    查询本身失败（窗口正在重建、句柄暂不可用…）
+                           用 is_ok() 判断就等于「只要查询没报错就当可见」，
+                           Err 时走 else 分支把 cur 清空、ALIVE 置 false ——
+                           可窗口其实还在屏幕上！
+                           于是前端拿到 alive=false，清掉 curCard，
+                           之后所有 preview_update 都被跳过 ——
+                           表现出来的就是「预览窗开着，但内容不更新」。
+                           直接打开预览不走悬停那条路，所以那种方式没事。
+
+                           现在改成：只有**明确不可见**（Ok(false)）才认定窗口没了；
+                           查询失败（Err）一律当作还活着，宁可多推一次。 */
                         if let Some((w, _)) = cur.as_ref() {
-                            if w.is_visible().is_ok() {
+                            if w.is_visible().unwrap_or(true) {
                                 let _ = w.eval(
                                     "try{                                        if(window.__reload) window.__reload();                                     }catch(e){}"
                                 );

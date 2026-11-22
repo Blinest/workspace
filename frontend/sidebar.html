@@ -8567,32 +8567,50 @@
 
     scrollEl.addEventListener("mouseout", function(ev){
       var to = ev.relatedTarget;
-      /* 完全移出窗口（relatedTarget 为 null）→ 收起 */
-      if (!to) { try { markPtrLeft(); } catch(e){} scheduleHide(); return; }
+      /* 完全移出窗口（relatedTarget 为 null）→ 可能是移向浮层，
+         交给上面的 mouseleave 统一判断（那里会看物理光标）。
+         这里**不要**先 markPtrLeft，否则浮层必被关掉。 */
+      if (!to) return;
       var from = (ev.target && ev.target.closest) ? ev.target.closest(".card") : null;
       var into = (to.closest) ? to.closest(".card") : null;
       if (from && into && from === into) return;
       if (!from) return;
+      /* 光标已经在浮层里 → 用户是去操作浮层，不能收起 */
+      if (window.__ptrPhysInside) { markPtrEnter(); return; }
       scheduleHide();
     }, true);
 
-    /* 鼠标离开整个窗口 = 一定收起 */
     /* 鼠标离开侧边栏窗口时不直接关：可能正移向浮层。
-       由 Rust 的 poll 判断光标是否在浮层里，在外面才收。 */
+       由 Rust 的 poll 判断光标是否在浮层里，在外面才收。
+
+       ⚠⚠ 这里**不能无条件 markPtrLeft()**。
+       以前是：
+          mouseleave → markPtrLeft()  （置 __ptrLeft = true）
+                    → 30ms 后 ptrReallyInside() 因为 __ptrLeft 直接返回 false
+                    → doHide() 把浮层关掉
+       而 __ptrLeft 只有 preview-pointer(true) 才会清，
+       可那个事件要等 Rust 下一次 poll（60ms）才来 —— 根本来不及。
+       结果就是：鼠标从侧边栏移向浮层的那一瞬间，浮层必定被关掉；
+       用户看到的是「悬停出来的浮层点一下就没了 / 状态不更新」。
+       （直接打开浮层不走 mouseleave，所以那种方式没事。）
+
+       现在只看**物理光标位置**：Rust 的 poll 是按真实光标算的，
+       光标已经在浮层里就什么都不做，等 preview-pointer(true)
+       把进入标记补上；真的离开了才 markPtrLeft + 关闭。 */
     document.addEventListener("mouseleave", function(){
-      try { markPtrLeft(); } catch(e){}
-      /* 鼠标从侧边栏移进浮层（独立窗口）也会触发这里，
-         但 ptrReallyInside() 是按**物理光标位置**判断的：
-         光标已经在浮层里 → true → 不关；真离开了 → false → 立刻关。
-         所以不需要任何延迟。 */
       if (showTimer) return;
       if (!curCard) return;
+      /* 物理光标已经在浮层里 → 这是「移向浮层」，不是离开 */
+      if (window.__ptrPhysInside) { markPtrEnter(); return; }
+
+      /* 给 Rust 的 poll（60ms 一次）一点时间确认光标去向，再下结论 */
       if (hideTimer) clearTimeout(hideTimer);
       hideTimer = setTimeout(function(){
         hideTimer = null;
-        if (typeof ptrReallyInside === "function" && ptrReallyInside()) return;
+        if (window.__ptrPhysInside) { markPtrEnter(); return; }
+        try { markPtrLeft(); } catch(e){}
         doHide();
-      }, 30);
+      }, 120);
     });
 
     document.addEventListener("keydown", function(e){
