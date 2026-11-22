@@ -91,41 +91,16 @@ fn hwnd_of(win: &WebviewWindow) -> Option<*mut c_void> {
 /// 删除 Windows 标题栏的点击区域（透明窗口常见需求，这里顺带用不到）
 fn _unused() {}
 
-/// 把窗口所在的屏幕边缘登记为 AppBar 占位。
+/// 由「侧边栏窗口矩形」得出占位区矩形。
 ///
-/// 把「侧边栏窗口矩形」换算成「真正的占位区矩形」。
+/// **占位区就建在侧边栏自己那块位置上**（用户直觉：侧边栏占住的就是这一块）。
 ///
-/// 【Windows 硬限制（实测确认，别再试别的放法）】
-/// **任何窗口都不能停留在自己所属 AppBar 的占位区里。**
-/// 实测：占位区 [1960,2560] 建好后，把宿主窗口 SetWindowPos 到那块，
-///       150ms 内就被系统推到 1367。所以占位区不能和窗口重叠。
-///
-/// 【放法】占位区放在侧边栏**内侧**（朝屏幕中心那一侧），宽度 = 侧边栏宽：
-///
-///   贴右：  其他窗口 ... │ 占位区(600) │ 侧边栏(600) │ 屏幕右边
-///   贴左：  屏幕左边 │ 侧边栏(600) │ 占位区(600) │ ... 其他窗口
-///
-/// 实测效果：侧边栏纹丝不动，其他应用最大化时自动缩到占位区外侧。
-fn occupy_rect(edge: u32, win_rect: Rect) -> Rect {
-    let w = (win_rect.right - win_rect.left).max(1);
-    let top = win_rect.top;
-    let bottom = win_rect.bottom;
-
-    if edge == ABE_RIGHT {
-        Rect {
-            left: win_rect.left - w,
-            top,
-            right: win_rect.left,
-            bottom,
-        }
-    } else {
-        Rect {
-            left: win_rect.right,
-            top,
-            right: win_rect.right + w,
-            bottom,
-        }
-    }
+/// 【关键】窗口停在这个占位区里时，用普通 set_position 摆进去会被系统推走
+/// （实测 1960 → 1367 → 767）；但用「隐藏 → 摆位 → 显示」的**刷新**方式，
+/// 窗口就能稳稳待在里面（实测观察 1.5 秒纹丝不动）。
+/// 所以这里的几何就是窗口自己，进入方式交给 refresh_into 处理。
+fn occupy_rect(win_rect: Rect) -> Rect {
+    win_rect
 }
 
 /// `edge` 传 `ABE_RIGHT` 或 `ABE_LEFT`；`rect` 是窗口的物理像素矩形
@@ -159,7 +134,7 @@ pub fn register(win: &WebviewWindow, edge: u32, rect: Rect) -> bool {
     }
 
     /* ⚠ 换算成「侧边栏内侧的占位区」，避免与窗口重叠被系统推走 */
-    let rect = occupy_rect(edge, rect);
+    let rect = occupy_rect(rect);
 
     /* 已经注册过：如果边没变，只更新位置；变了就整体重来 */
     let was = *REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
@@ -212,7 +187,7 @@ pub fn update(win: &WebviewWindow, edge: u32, rect: Rect) {
         return;
     }
     /* ⚠ 同样要换算成「侧边栏内侧的占位区」 */
-    let rect = occupy_rect(edge, rect);
+    let rect = occupy_rect(rect);
 
     /* 换边不算「更新」，交给 register 走完整流程 */
     let cur_edge = *CUR_EDGE.lock().unwrap_or_else(|e| e.into_inner());
@@ -295,6 +270,98 @@ pub fn resync(app: &AppHandle) {
     /* 用窗口矩形本身判边，不依赖 current_monitor（贴边跨屏时会判错） */
     let e = edge_from_rect(&win, r);
     register(&win, e, r);
+}
+
+/// 让侧边栏「刷新进入」占位区。
+///
+/// 【为什么需要刷新】
+/// 占位区就建在侧边栏自己那块位置上，但用普通 set_position 把窗口摆进去时，
+/// 系统会认为「宿主窗口落在了占位区内」，立刻把它推出去（实测：1960 → 1367 → 767）。
+///
+/// 实测发现：**隐藏窗口 → 摆到目标位置 → 再显示出来**，窗口就能稳稳待在
+/// 占位区里（观察 1.5 秒纹丝不动）。因为 ShowWindow 的显示路径不触发那个检查。
+///
+/// 这就是「刷新进入占位区」：窗口不需要先挪出去再挪回来，
+/// 只需要重新显示一次。
+fn refresh_into(win: &WebviewWindow, target: Rect) {
+    let _ = win.hide();
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    let _ = win.set_position(tauri::PhysicalPosition::new(target.left, target.top));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let _ = win.show();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+
+    /* ⚠ 显示之后系统可能又把它挪了（实测会挪到 600）。
+       这里再校正一次 —— 此刻窗口已经「在占位区里」了，
+       这次 set_position 不会被推走（实测稳定）。 */
+    if let Ok(p) = win.outer_position() {
+        if (p.x - target.left).abs() > 2 || (p.y - target.top).abs() > 2 {
+            let _ = win.set_position(tauri::PhysicalPosition::new(target.left, target.top));
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+    }
+}
+
+/// 按「先贴边落位 → 建占位区 → 刷新进入」重建占位区。
+///
+/// 顺序按用户的使用直觉：侧边栏先在边上停稳，占位区建在那块位置，
+/// 然后侧边栏刷新一下直接进入占位区 —— 不做「移出去再移回来」的往返。
+pub fn relayout_at(app: &AppHandle, edge: u32, target: Rect) {
+    if !is_wanted() {
+        return;
+    }
+    let Some(win) = app.get_webview_window(crate::sidebar::LABEL) else { return };
+    if !win.is_visible().unwrap_or(false) {
+        return;
+    }
+
+    *LAST_RECT.lock().unwrap_or_else(|e| e.into_inner()) = Some(target);
+
+    /* 1) 建占位区（此时窗口可能被系统推走，没关系，下面会刷新回来） */
+    register(&win, edge, target);
+    std::thread::sleep(std::time::Duration::from_millis(120));
+
+    /* 2) 刷新进入占位区 */
+    refresh_into(&win, target);
+    std::thread::sleep(std::time::Duration::from_millis(60));
+
+    /* 兜底：万一还是被推走，再刷新一次；不行就撤销占位，绝不留下抖动 */
+    if let Ok(p) = win.outer_position() {
+        if (p.x - target.left).abs() > 12 || (p.y - target.top).abs() > 12 {
+            refresh_into(&win, target);
+            if let Ok(p2) = win.outer_position() {
+                if (p2.x - target.left).abs() > 12 {
+                    eprintln!("[appbar] 占位区被拒绝（窗口在 {}），撤销占位", p2.x);
+                    unregister(&win);
+                    refresh_into(&win, target);
+                }
+            }
+        }
+    }
+    let _ = app;
+}
+
+/// 吸附结束后调用：按**指定的边和矩形**重建占位区。
+///
+/// 走「建占位区 → 刷新进入」，与 relayout_at 一致 ——
+/// 不做「移出去再移回来」的往返，那样窗口会来回动两次。
+pub fn resync_at(app: &AppHandle, edge: u32, target: Rect) {
+    if !is_wanted() {
+        return;
+    }
+    let Some(win) = app.get_webview_window(crate::sidebar::LABEL) else { return };
+    if !win.is_visible().unwrap_or(false) {
+        return;
+    }
+
+    /* 清掉去抖记录，保证这次一定重新登记 */
+    *LAST_RECT.lock().unwrap_or_else(|e| e.into_inner()) = Some(target);
+
+    register(&win, edge, target);
+    std::thread::sleep(std::time::Duration::from_millis(120));
+
+    refresh_into(&win, target);
+    std::thread::sleep(std::time::Duration::from_millis(60));
 }
 
 /// 上次登记的占位矩形（用于去抖）

@@ -630,10 +630,20 @@ fn snap_to_edge(app: &AppHandle, win: &WebviewWindow, content_w: u32) -> tauri::
     let after_s = win.outer_size()?;
     let saved = SavedPos { x: after_p.x, y: after_p.y, w: after_s.width, h: after_s.height, edge };
     save_pos(app, saved);
-    /* 贴边完成后，如果正在「占住屏幕边缘」，占位要跟着换到新的一边。
-       不做的话会出现：窗口移到左边了，占位还留在右边 ——
-       左边被压住、右边空一块，看起来就是「换边后别人不给我让位置」。 */
-    crate::appbar::resync(app);
+    /* 贴边完成后，如果正在「占住屏幕边缘」，占位区要跟着换到新的一边。
+       ⚠ 用**动画目标位置 (x, y)**，不是 after_p：
+       after_p 是窗口"实际"位置，万一被系统推过就已经错了，
+       拿错位置去建占位区会继续把窗口往错的方向推，形成反复贴附。 */
+    if crate::appbar::is_wanted_pub() {
+        let ab_edge: u32 = if edge == SNAP_LEFT { 0 } else { 2 };  /* ABE_LEFT / ABE_RIGHT */
+        let target = crate::appbar::Rect {
+            left: x,
+            top: y,
+            right: x + after_s.width as i32,
+            bottom: y + after_s.height as i32,
+        };
+        crate::appbar::resync_at(app, ab_edge, target);
+    }
     Ok(Some(saved))
 }
 
@@ -963,8 +973,15 @@ pub fn spawn_workarea_watcher(app: AppHandle) {
                    工作区变化只需要「把高度重算一下」，不需要重新选边。 */
                 if last == Some(cur) { continue; }
                 last = Some(cur);
-                /* 吸附动画期间不要动窗口（会和动画抢 set_position） */
+                /* ⚠ 吸附动画期间不要动窗口（会和动画抢 set_position） */
                 if is_snapping() { continue; }
+                /* ⚠⚠ 开着「占住屏幕边缘」时，工作区变化**几乎都是我们自己
+                   占用/释放占位区造成的**，绝不能再据此调整窗口 ——
+                   否则就是：占位区生效 → 工作区变 → refit 挪窗口（还可能 set_size）
+                   → 窗口离开占位区 → 重来 ……
+                   用户看到的就是侧边栏反复左右贴附。
+                   这种情况直接跳过，让占位逻辑独占窗口。 */
+                if crate::appbar::is_wanted_pub() { continue; }
                 let _ = refit_height(&win);
             }
         });
