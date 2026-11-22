@@ -4574,8 +4574,21 @@
     }
     var isDeadFn = isDead;
     items.forEach(function(t){
-      /* 过滤掉墓碑里的番茄 */
-      var logs = (t.logs || []).filter(function(l){ return !isDeadFn(t, l); });
+      /* 过滤掉墓碑里的番茄，并**去重**。
+         ⚠ 同一条番茄（分钟+开始时间+说明 相同）只写一次。
+         数据里一旦混进重复记录，以前会原样写进文档，
+         文档出现两条一样的 🍅 行，读回来再写出去就越来越乱。
+         写之前在这里掐掉，保证文档永远是干净的。 */
+      var _seenLog = {};
+      var logs = (t.logs || []).filter(function(l){
+        if (isDeadFn(t, l)) return false;
+        var k = [Number(l && l.min) || 0,
+                 String((l && l.start) || "").trim(),
+                 String((l && l.text) || "").trim()].join("\u0001");
+        if (_seenLog[k]) return false;
+        _seenLog[k] = 1;
+        return true;
+      });
       var notes = t.notes || [];
       /* 未完成的任务一律挂今天的日期：它今天还要做，不是昨天的遗留。
          已完成的保留原日期，这样历史记录不会被改到明天。 */
@@ -5850,6 +5863,20 @@
       var delNotes = allDelNotes.filter(function(d){ return d.name === ci.name; }).map(function(d){ return d.text; });
       var delLogs = allDelLogs.filter(function(d){ return d.name === ci.name; });
 
+      /* ⚠ 番茄记录要**去重**。
+         文档里可能出现两条一模一样的 🍅 行（历史 bug / 并发推送会写重），
+         以前这里直接把文档里的 logs 全盘接过来 → 快照里也就有了两份，
+         下次推送又写两份进文档，越滚越多；
+         而 UI 上看起来「推送一次多一条、再推就不多了」，
+         其实是因为快照那边后来只留了一条，两边对不上。
+         同一条番茄的唯一标识取「分钟 + 开始时间 + 说明」，
+         结束时间不参与（同一段计时可能因精度差异略有不同）。 */
+      function logKey(l){
+        return [Number(l && l.min) || 0,
+                String((l && l.start) || "").trim(),
+                String((l && l.text) || "").trim()].join("\u0001");
+      }
+      var seenLogKey = {};
       var logs = (ci.logs || []).filter(function(l){
         return !delLogs.some(function(d){ return d.min === l.min && d.start === l.start; });
       }).map(function(l){
@@ -5857,15 +5884,20 @@
         /* si 决定这条番茄挂在哪一步下面，丢了就会全堆到卡片底部 */
         if (typeof l.si === "number") o.si = l.si;
         return o;
+      }).filter(function(o){
+        var k = logKey(o);
+        if (seenLogKey[k]) return false;     /* 文档里的重复行只保留第一条 */
+        seenLogKey[k] = 1;
+        return true;
       });
       (loc.logs || []).forEach(function(l){
         if (!l.local) return;
-        var dup = logs.some(function(x){ return x.min === l.min && x.start === l.start && (x.text || "") === (l.text || ""); });
-        if (!dup) {
-          var o2 = { min: l.min, start: l.start, end: l.end, text: l.text || "", local: true };
-          if (typeof l.si === "number") o2.si = l.si;
-          logs.push(o2);
-        }
+        var k2 = logKey(l);
+        if (seenLogKey[k2]) return;
+        var o2 = { min: l.min, start: l.start, end: l.end, text: l.text || "", local: true };
+        if (typeof l.si === "number") o2.si = l.si;
+        logs.push(o2);
+        seenLogKey[k2] = 1;
       });
 
       var notes = (ci.notes || []).filter(function(n){
