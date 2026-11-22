@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.7.7 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.7.8 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -241,11 +241,21 @@ html, body { margin: 0; padding: 0; }
     .lg-qtask:active{ cursor:grabbing; }
     .lg-qtask.lg-dragging{ opacity:.45; border-style:dashed; }
     .lg-q.lg-dragover, .lg-pool.lg-dragover{ box-shadow:0 0 0 2px #1B365D inset, 0 6px 16px rgba(27,54,93,.12); }
-    .lg-chk{ flex:none; margin-top:2px; }
+    /* ⚠ 勾选时不跳：span 用固定尺寸 + overflow:hidden，
+       并且「✓」绝不能改变盒子尺寸——否则勾上/取消的瞬间
+       基线对齐会重算，整行会上下跳一下。
+       ::after 用绝对定位、不占位，行高也不会被字形带偏。 */
+    .lg-chk{ flex:none; margin-top:2px; display:flex; align-items:center; height:15px; }
     .lg-chk input{ display:none; }
-    .lg-chk span{ display:inline-flex; width:15px; height:15px; border:1.5px solid var(--dsw-alias-border-l2,#3a4150); border-radius:4px; align-items:center; justify-content:center; font-size:11px; line-height:1; cursor:pointer; transition:background .12s,border-color .12s; }
+    .lg-chk span{ position:relative; box-sizing:border-box; flex:none;
+      display:inline-flex; width:15px; height:15px; overflow:hidden;
+      border:1.5px solid var(--dsw-alias-border-l2,#3a4150); border-radius:4px;
+      align-items:center; justify-content:center; font-size:11px; line-height:1;
+      cursor:pointer; transition:background .12s,border-color .12s; }
     .lg-chk input:checked + span{ background:#4caf6e; border-color:#4caf6e; }
-    .lg-chk input:checked + span::after{ content:"✓"; color:#fff; }
+    .lg-chk input:checked + span::after{ content:"✓"; position:absolute;
+      inset:0; display:flex; align-items:center; justify-content:center;
+      color:#fff; font-size:11px; line-height:1; }
     .lg-qtxt{ flex:1 1 0; min-width:0; }
     .lg-qname{ font-size:12.5px; line-height:1.35; color:var(--dsw-alias-label-primary,#e6e8eb); display:flex; gap:6px; flex-wrap:wrap; align-items:baseline; }
     .lg-qphase{ font-size:10px; color:var(--dsw-alias-label-tertiary,#7c8595); }
@@ -939,7 +949,13 @@ html, body { margin: 0; padding: 0; }
   }
   #pane-route .lg-pl:hover .lg-plDel{ opacity:1; }
   #pane-route .lg-plDel:hover{ color:#c0392b; }
-  #pane-route .lg-stepPomo{ margin:0 0 3px 22px; }
+  /* ⚠ 让番茄条目的**文字左边**和「步骤行的勾选框左边」落在同一条竖线。
+       实测（150% 缩放）：步骤行左 50 → 勾选框左 52（行 padding 2px）。
+       番茄容器默认也在 50（position:relative 是从原位偏移，
+       .lg-pl 的 6px 内边距在这里**不生效**，因为偏移量按容器算）。
+       所以直接给容器 +2px：50 + 2 = 52，与勾选框齐平。
+       （原来写 margin-left:22px，多缩进 20px，看着就是没对齐。） */
+  #pane-route .lg-stepPomo{ margin:0 0 3px 0; padding:0; position:relative; left:2px; }
     /* 直接补一条记录的临时编辑条 */
   #pane-route .lg-manualRow{
     display:flex; align-items:center; gap:5px; margin:4px 0 4px 22px;
@@ -1673,7 +1689,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.7</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.8</span>
   </div>
 </div>
 
@@ -2969,6 +2985,7 @@ window.addEventListener("storage", function(ev){
            表现就是「侧边栏加了步骤，主界面不更新，刷新一下才看到」。
            这里就地对齐：补上快照有而 D 没有的步骤，去掉快照已删的步骤。 */
         let touchedSubs = 0;
+        let structChanged = false;      /* 步骤增删 → 需要整块重建；纯字段变化不需要 */
         D.forEach(function(d){
           const it = byName[d.name];
           if (!it || !Array.isArray(it.subs)) return;
@@ -2988,11 +3005,12 @@ window.addEventListener("storage", function(ev){
               pctHist: Array.isArray(ns.pctHist) ? ns.pctHist.slice() : undefined
             });
             touchedSubs++;
+            structChanged = true;        /* 多了步骤 → 要重建 */
           });
           /* 去掉已删除的 */
           const before = d.subs.length;
           d.subs = d.subs.filter(function(s){ return snapTexts[String((s && s.text) || "").trim()]; });
-          if (d.subs.length !== before) touchedSubs++;
+          if (d.subs.length !== before) { touchedSubs++; structChanged = true; }
           /* 顺序跟快照一致 */
           const order = {};
           it.subs.forEach(function(ns, idx){ order[String((ns && ns.text) || "").trim()] = idx; });
@@ -3043,7 +3061,19 @@ window.addEventListener("storage", function(ev){
           const dl = JSON.stringify((d.logs || []).length);
           if (nl !== dl) { d.logs = (it.logs || []).slice(); touchedSubs++; }
         });
-        if (touchedSubs) { try { W(); } catch(eSW){} }
+        if (structChanged) {
+          /* 步骤增删/顺序变了 → 必须重建列表 */
+          try { W(); } catch(eSW){}
+        } else if (touchedSubs) {
+          /* ⚠ 只是**字段值**变了（勾选、进度、doneAt、番茄…）→ **不要 W()**。
+             以前这里无条件 W() 整块重建整个待办列表：
+             用户点一下勾选框 → syncSubsToSnapshot 写快照 → kv-bridge 广播
+             storage → 这里判定 touchedSubs>0 → W() 重建列表
+             → 行被替换、滚动位置和焦点重置，表现出来就是「勾选时界面跳一下」。
+             现在只做局部更新：把变化同步到对应那一行的 DOM 上。 */
+          try { paintSubsInPlace(); } catch(eSP){}
+          try { score(); } catch(eSC){}
+        }
         return;
       }
       /* 任务集合变了 → 整份替换 D */
@@ -3278,8 +3308,66 @@ function syncSubsToSnapshot(name){
   } catch(e){}
 }
 
-function recordDelta(name, si, done){
-  try{
+/* 把内存 D 里的「步骤字段变化」同步到已经渲染好的 DOM 上，
+   **不重建列表**。用于 storage 回写时避免整块重绘（勾选时会跳）。
+   只改：勾选状态、删除线、进度计数、百分比徽标。 */
+function paintSubsInPlace(){
+  D.forEach(function(d){
+    var card = null;
+    var cards = document.querySelectorAll('#routePhases .lg-grp[data-name]');
+    for (var i = 0; i < cards.length; i++){
+      if (cards[i].getAttribute('data-name') === d.name) { card = cards[i]; break; }
+    }
+    if (!card) return;
+
+    var rows = card.querySelectorAll('.lg-subrow');
+    (d.subs || []).forEach(function(s, si){
+      var row = rows[si];
+      if (!row) return;
+      var on = !!s.done;
+      if (row.classList.contains('lg-sub-done') !== on){
+        row.classList.toggle('lg-sub-done', on);
+      }
+      var cbx = row.querySelector('input[data-act="sub"]');
+      if (cbx && cbx.checked !== on) cbx.checked = on;
+      /* 百分比徽标：勾上就是 100%，否则显示 pct */
+      var pctEl = row.querySelector('.lg-stepPct');
+      if (pctEl){
+        var p = on ? 100 : (Number(s.pct) || 0);
+        if (p > 0){
+          var cls = p >= 100 ? 'full' : (p >= 60 ? 'high' : (p >= 30 ? 'mid' : 'low'));
+          pctEl.className = 'lg-stepPct ' + cls;
+          pctEl.textContent = p + '%';
+        } else {
+          pctEl.className = 'lg-stepPct none';
+          pctEl.textContent = '%';
+        }
+      }
+    });
+
+    var cnt = card.querySelector('.lg-grpPct');
+    if (cnt){
+      var dn = (d.subs || []).filter(function(x){ return x && x.done; }).length;
+      var txt = dn + '/' + (d.subs || []).length;
+      if (cnt.textContent !== txt) cnt.textContent = txt;
+    }
+    /* 「全部完成 / 确认归档」那一块 */
+    var allDone = (d.subs || []).length > 0 && d.subs.every(function(x){ return x && x.done; });
+    card.classList.toggle('lg-grp-done', allDone);
+    var cta = card.querySelector('.lg-archCta');
+    if (allDone && !cta){
+      var div = document.createElement('div');
+      div.className = 'lg-archCta';
+      div.innerHTML = '<span class="lg-allDone">✓ 全部完成</span>'
+        + '<button class="lg-archBtn" data-act="archive">确认归档</button>';
+      card.appendChild(div);
+    } else if (!allDone && cta){
+      cta.remove();
+    }
+  });
+}
+
+function recordDelta(name, si, done){  try{
     var K = "dsh.worktable.todos.delta.v1";
     var arr = JSON.parse(localStorage.getItem(K) || "[]") || [];
     arr = arr.filter(function(x){ return !(x.name === name && x.si === si); });

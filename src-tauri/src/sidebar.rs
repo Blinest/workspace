@@ -500,7 +500,15 @@ fn restore_saved(app: &AppHandle, win: &WebviewWindow) -> tauri::Result<bool> {
 /// 全部走「逻辑像素 → 用窗口自身 set_size/set_position 的物理值」这条路，
 /// 而不是自己拿 scale_factor 乘，避免双屏不同缩放时算歪、窗口溢出到隔壁屏。
 fn dock_right(win: &WebviewWindow) -> tauri::Result<()> {
-    let Some(mon) = win.primary_monitor()? else { return Ok(()) };
+    /* ⚠ 必须用「侧边栏当前所在的那块屏」，不能用 primary_monitor()。
+       接副屏后（尤其是两块屏缩放不同），primary_monitor 返回的是主屏，
+       scale 按主屏算 → 宽度不是按当前屏缩放，侧边栏就会变窄/变宽。
+       先看窗口现在在哪块屏，取不到再退回主屏。 */
+    let mon = win
+        .current_monitor()?
+        .or_else(|| nearest_monitor(win).ok().flatten())
+        .or(win.primary_monitor()?);
+    let Some(mon) = mon else { return Ok(()) };
     let scale = mon.scale_factor();
     let mpos = mon.position();          // 物理像素
     let msize = mon.size();             // 物理像素
@@ -1144,8 +1152,15 @@ pub fn spawn_preview_thread(app: AppHandle) {
                         let y = (y as i32).max(mon_top + 8);
                         let y = y.min((mon_top + max_h - h).max(mon_top + 8));
                         /* 前端给的是物理像素，而 inner_size/position 用逻辑像素
-                           —— 不分频的话 150% 缩放下窗口只有三分之二大 */
-                        let sc = app.primary_monitor().ok().flatten().map(|m| m.scale_factor()).unwrap_or(1.0);
+                           —— 不分频的话 150% 缩放下窗口只有三分之二大。
+                           ⚠ 用侧边栏所在屏的缩放，不是主屏的：
+                           接副屏后两块屏缩放可能不同，用主屏会把浮层算歪。 */
+                        let sc = app
+                            .get_webview_window(LABEL)
+                            .and_then(|w| w.current_monitor().ok().flatten())
+                            .or_else(|| app.primary_monitor().ok().flatten())
+                            .map(|m| m.scale_factor())
+                            .unwrap_or(1.0);
                         let sc = if sc > 0.1 { sc } else { 1.0 };
                         let pw_phys: i32 = pw;
                         let seq = PV_SEQ.fetch_add(1, Ordering::Relaxed);
