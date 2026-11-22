@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.7.13 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.7.14 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -1689,7 +1689,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.13</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.14</span>
   </div>
 </div>
 
@@ -8569,13 +8569,38 @@ async function gradeAI(){
       if (t) hkInput.value = t;
     }).catch(function(){ hkInput.value = "Ctrl+Alt+Space"; });
   }
+  /* ⚠ 勾选框的状态必须**等 kv 数据就绪**再读。
+     localStorage 由 kv-bridge 从 SQLite 异步填充，
+     这个脚本可能先于数据加载执行 —— 那时 localStorage 是空的，
+     于是勾选框显示为"未勾选"，可实际上 Rust 侧已经按 flag 文件把占位开起来了，
+     两边对不上（用户看到"设置里没勾，但侧边栏还占着屏幕边缘"）。
+     所以这里等 __kv.ready 之后再设置一次。 */
+  function syncAppbarChk(){
+    try {
+      var on = (localStorage.getItem("dsh.worktable.appbar.v1") === "1");
+      if (appbarChk.checked !== on) appbarChk.checked = on;
+    } catch(e){}
+  }
+  syncAppbarChk();
   try {
-    appbarChk.checked = localStorage.getItem("dsh.worktable.appbar.v1") === "1";
+    if (window.__kv && window.__kv.ready && typeof window.__kv.ready.then === "function") {
+      window.__kv.ready.then(syncAppbarChk).catch(function(){});
+    }
   } catch(e){}
-  /* 右键开关：默认关闭（没有存过就是关） */
+  /* 右键开关：默认关闭（没有存过就是关）。
+     ⚠ 同样要等 kv 数据就绪再读，否则会显示成"未勾选"。 */
   var rightClickChk = document.getElementById("rightClickChk");
+  function syncRightClickChk(){
+    try {
+      var on = (localStorage.getItem("dsh.worktable.rightClick.v1") === "1");
+      if (rightClickChk.checked !== on) rightClickChk.checked = on;
+    } catch(e){}
+  }
+  syncRightClickChk();
   try {
-    rightClickChk.checked = localStorage.getItem("dsh.worktable.rightClick.v1") === "1";
+    if (window.__kv && window.__kv.ready && typeof window.__kv.ready.then === "function") {
+      window.__kv.ready.then(syncRightClickChk).catch(function(){});
+    }
   } catch(e){}
 
   /* ---------- 填写即保存 ----------
