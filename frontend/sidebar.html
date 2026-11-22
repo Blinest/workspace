@@ -4553,7 +4553,8 @@
   function taskDone(t){
     var subs = t.subs || [];
     if (subs.length) return subs.every(function(x){ return x.done; });
-    return !!t.done;
+    /* 没有子步骤：看自身 done；done 没设但文档里打了 ✅（docDone）也算完成 */
+    return !!(t.done || t.docDone);
   }
   /* ---------- 按 bullet-journal 规范生成项目任务（不含项目标题行） ----------
      任务行：名称 📋 @L1 ⏱分钟数   （任务不挂日期；⏱ 是 AI 预估工时）
@@ -4601,7 +4602,14 @@
          ⚠ 象限标记 imp 必须拼进去 —— 以前算了却没用上，
          文档里就永远看不到 🌱 和 🍃。 */
       var minsTag = Number(t.mins) > 0 ? (" ⏱" + Math.round(Number(t.mins))) : "";
-      lines.push(t.name + " 📋 @L1" + minsTag + imp);
+      /* ✅ 标记：任务的所有步骤都做完了，任务行也打上勾。
+         ⚠ 以前只有步骤行带 ✅，任务行永远光秃秃的 ——
+         用户看文档时分不清「这个任务做完了」还是「还没做」，
+         得逐条去看下面的步骤。
+         判断用 taskDone(t)（步骤全 done；没有子步骤时看 t.done），
+         和 UI 上「全部完成 → 可归档」的判定是同一套。 */
+      var doneMark = taskDone(t) ? " ✅" : "";
+      lines.push(t.name + " 📋 @L1" + minsTag + imp + doneMark);
       lines.push("");
       /* 番茄按 step 归属分组：logs[i].si 指向第几个步骤 */
       var byStep = {}, loose = [];
@@ -5594,6 +5602,11 @@
         if (/🔥/.test(s)) taskQuad = "iu";
         else if (/🌱/.test(s)) taskQuad = "in";
         else if (/🍃/.test(s)) taskQuad = "uu";
+        /* 任务行尾的 ✅ = 整个任务已完成（所有步骤都勾完）。
+           必须认出来：否则文档里明明打了勾，读回快照后
+           没有子步骤的任务又会变回「未完成」，
+           表现为「推上去打了勾，拉回来勾又没了」。 */
+        var taskDoneMark = /✅/.test(s);
         var nm = s.replace(/⏱\s*\d+/g, " ")
                   .replace(/📋/g, " ").replace(/@L\d+/g, " ")
                   .replace(/[🔥🌱🍃✅✓◐]/g, " ")
@@ -5601,6 +5614,10 @@
         if (!nm) return;
         cur = newItem(nm, null, false, false);
         if (taskMins) cur.mins = taskMins;
+        /* 只有「没有子步骤」时才把 ✅ 记到任务自身：
+           有子步骤时，完成状态本来就由各步骤决定，
+           在这里写 done 反而会和步骤状态打架。 */
+        if (taskDoneMark) cur.docDone = true;
         /* 把象限带进新任务；没有标记但名字像交付类的，沿用旧规则算重要紧急 */
         if (taskQuad) {
           cur.q = taskQuad;
@@ -5923,6 +5940,10 @@
         project: ci.project || loc.project || "",
         dateEnd: ci.dateEnd || null,
         hist: !!ci.hist || !!loc.hist,     /* 历史任务：只同步，不在工作台显示 */
+        /* 文档任务行带的 ✅（整条完成）。
+           必须带进快照 —— 否则下次读回来又不知道它完成了。
+           只对「没有子步骤」的任务有意义，有子步骤时状态由各步骤决定。 */
+        docDone: !!(ci.docDone || loc.docDone),
         logs: logs,
         notes: notes,
         /* 云端 ✅ 视为整条完成；否则保留本地子项进度 */
