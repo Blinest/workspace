@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.7.11 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.7.10 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -1689,7 +1689,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.11</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.10</span>
   </div>
 </div>
 
@@ -8782,13 +8782,6 @@ async function gradeAI(){
     var wantOn = !!appbarChk.checked;
     invoke("appbar_set", { on: wantOn }).then(function(){
       try { localStorage.setItem("dsh.worktable.appbar.v1", wantOn ? "1" : "0"); } catch(e){}
-      /* 同时写一个标记文件：Rust 启动时靠它恢复占位。
-         主窗口隐藏时前端的定时器不一定跑，只有 localStorage 不够。 */
-      try {
-        if (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) {
-          window.__TAURI_INTERNALS__.invoke("appbar_save_flag", { on: wantOn ? "1" : "0" }).catch(function(){});
-        }
-      } catch(eF){}
       if (hkResult) hkResult.textContent = wantOn ? "✓ 已开启占位" : "✓ 已关闭占位";
     }).catch(function(e){
       if (hkResult) hkResult.textContent = "✕ " + ((e && e.message) || e);
