@@ -261,12 +261,35 @@ fn save_pos(app: &AppHandle, pos: SavedPos) {
        表现就是「按 Ctrl+Alt+Space 没反应」，其实窗口已经 show 了，
        只是尺寸 158x26、位置 -21333，谁看不见它。
        所以：坐标必须是合理范围、尺寸必须像样，不满足就不覆盖旧记录。 */
+    /* ⚠ 除了「数值不能是哨兵」，还要确认**窗口真的落在某块屏幕内**。
+       曾经存下过 x=2560 的记录（屏幕宽度正好 2560，等于整个窗口在屏幕外），
+       数值检验全通过，于是每次启动都把窗口摆到看不见的地方。
+       这里按实际显示器布局判断，只接受「可见部分足够多」的矩形。 */
+    let in_some_monitor = {
+        let mut ok = false;
+        if let (Ok(ms)) = app.available_monitors() {
+            let mut visible_w = 0i32;
+            for m in &ms {
+                let mp = m.position();
+                let sz = m.size();
+                let ml = mp.x;
+                let mr = mp.x + sz.width as i32;
+                let ov = (mr.min(pos.x + pos.w as i32) - ml.max(pos.x)).max(0);
+                visible_w = visible_w.max(ov);
+            }
+            /* 至少露出 1/3 宽度，否则基本等于看不见 */
+            ok = visible_w as f32 >= (pos.w as f32) * 0.34;
+        }
+        ok
+    };
+
     let sane = pos.x > -30000 && pos.x < 30000
         && pos.y > -30000 && pos.y < 30000
-        && pos.w >= 200 && pos.h >= 300;
+        && pos.w >= 200 && pos.h >= 300
+        && in_some_monitor;
     if !sane {
         eprintln!(
-            "[sidebar] 拒绝保存异常位置 x={} y={} w={} h={}（窗口可能还没上屏）",
+            "[sidebar] 拒绝保存异常位置 x={} y={} w={} h={}（窗口可能还没上屏或在屏幕外）",
             pos.x, pos.y, pos.w, pos.h
         );
         return;
@@ -354,8 +377,76 @@ fn primary_work_area() -> Option<RECT> {
     }
 }
 
+/// 选出「侧边栏应该归属」的那块屏。
+///
+/// ⚠ 规则见 dock_right 里的注释：窗口 60% 以上落在某块屏内才认那块屏，
+/// 否则一律用主屏。压在两屏交界上时，current_monitor() 会在主屏/副屏之间
+/// 随机切换，导致贴边位置在 1960 和 4560 之间来回跳 —— 这就是「左右跳动」。
+fn pick_monitor(win: &WebviewWindow) -> Option<Monitor> {
+    let primary = win.primary_monitor().ok().flatten();
+    let picked = (|| -> Option<Monitor> {
+        let p = win.outer_position().ok()?;
+        let sz = win.outer_size().ok()?;
+        let ms = win.available_monitors().ok()?;
+        let w = sz.width as i64;
+        if w <= 0 {
+            return None;
+        }
+        let mut best: Option<(i64, Monitor)> = None;
+        for m in ms {
+            let mp = m.position();
+            let msz = m.size();
+            let ml = mp.x as i64;
+            let mr = ml + msz.width as i64;
+            let ov = (mr.min(p.x as i64 + w) - ml.max(p.x as i64)).max(0);
+            let ratio = ov as f64 / w as f64;
+            if ratio >= 0.6 && best.as_ref().map_or(true, |(b, _)| ov > *b) {
+                best = Some((ov, m));
+            }
+        }
+        best.map(|(_, m)| m)
+    })();
+    picked.or(primary)
+}
+
+/// 兜底：确认窗口在可见范围内，**不在才**摆回来，在就什么也不做。
+///
+/// ⚠ 这里刻意不做吸附动画、也不改尺寸：
+/// 它是在「开启占住屏幕边缘」这种开关操作里被调用的，
+/// 用户期望窗口原地不动。做动画会让侧边栏自己跑一段，
+/// 看起来就是「一开占位就开始跳」。
+pub fn ensure_on_screen(_app: &AppHandle, win: &WebviewWindow) -> tauri::Result<()> {
+    let ok = match (win.outer_position(), win.outer_size(), win.available_monitors()) {
+        (Ok(p), Ok(sz), Ok(ms)) => {
+            let w = sz.width as i32;
+            if w <= 0 {
+                false
+            } else {
+                let mut visible = 0i32;
+                for m in &ms {
+                    let mp = m.position();
+                    let msz = m.size();
+                    let ml = mp.x;
+                    let mr = mp.x + msz.width as i32;
+                    let ov = (mr.min(p.x + w) - ml.max(p.x)).max(0);
+                    visible = visible.max(ov);
+                }
+                visible as f32 >= w as f32 * 0.34
+            }
+        }
+        _ => false,
+    };
+    if ok {
+        return Ok(());   /* 已经在屏内 → 一个像素都不动 */
+    }
+    /* 真的看不见才摆回来（不做动画，直接落位） */
+    dock_right(win)
+}
+
 fn snap_to_edge(app: &AppHandle, win: &WebviewWindow, content_w: u32) -> tauri::Result<Option<SavedPos>> {
-    let Some(mon) = nearest_monitor(win)? else { return Ok(None) };
+    /* 选屏同样走 pick_monitor（60% 规则），避免压在两屏交界时
+       在主屏/副屏之间跳，导致吸附目标在 1960 和 4560 之间来回切。 */
+    let Some(mon) = pick_monitor(win) else { return Ok(None) };
     let msize = mon.size();
     let mpos = mon.position();
 
@@ -500,14 +591,10 @@ fn restore_saved(app: &AppHandle, win: &WebviewWindow) -> tauri::Result<bool> {
 /// 全部走「逻辑像素 → 用窗口自身 set_size/set_position 的物理值」这条路，
 /// 而不是自己拿 scale_factor 乘，避免双屏不同缩放时算歪、窗口溢出到隔壁屏。
 fn dock_right(win: &WebviewWindow) -> tauri::Result<()> {
-    /* ⚠ 必须用「侧边栏当前所在的那块屏」，不能用 primary_monitor()。
-       接副屏后（尤其是两块屏缩放不同），primary_monitor 返回的是主屏，
-       scale 按主屏算 → 宽度不是按当前屏缩放，侧边栏就会变窄/变宽。
-       先看窗口现在在哪块屏，取不到再退回主屏。 */
-    let mon = win
-        .current_monitor()?
-        .or_else(|| nearest_monitor(win).ok().flatten())
-        .or(win.primary_monitor()?);
+    /* 选屏交给 pick_monitor：窗口 60% 以上在某块屏才算那块屏，否则用主屏。
+       压在两屏交界时 current_monitor 会随机给主/副屏，
+       贴边位置就会在 1960 和 4560 之间来回跳。 */
+    let mon = pick_monitor(win);
     let Some(mon) = mon else { return Ok(()) };
     let scale = mon.scale_factor();
     let mpos = mon.position();          // 物理像素
@@ -626,32 +713,44 @@ pub fn toggle(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// 检查窗口是否落在某块屏幕的可视范围内；不在就重新吸边。
+///
+/// ⚠ 不能用「窗口中心点在哪块屏」判断：
+/// x=2560、宽 600 时（窗口整个在主屏右边界外，只露出一条），
+/// 中心点是 2860，正好落在副屏里，会被误判成「在屏内」而不救回来，
+/// 于是窗口永久停在屏幕外，用户怎么按热键都看不见。
+/// 改成按「可见宽度占整窗宽的比例」判断。
 fn rescue_if_offscreen(app: &AppHandle, win: &WebviewWindow) {
     let Ok(pos) = win.outer_position() else { return };
     let Ok(size) = win.outer_size() else { return };
-    let cx = pos.x + size.width as i32 / 2;
-    let cy = pos.y + size.height as i32 / 2;
 
-    let mut on_screen = false;
+    let mut visible_w = 0i32;
     if let Ok(mons) = win.available_monitors() {
         for m in &mons {
             let mp = m.position();
             let ms = m.size();
-            if cx >= mp.x && cx < mp.x + ms.width as i32
-                && cy >= mp.y && cy < mp.y + ms.height as i32
-            {
-                on_screen = true;
-                break;
-            }
+            let ml = mp.x;
+            let mr = mp.x + ms.width as i32;
+            let ov = (mr.min(pos.x + size.width as i32) - ml.max(pos.x)).max(0);
+            visible_w = visible_w.max(ov);
         }
     }
+    let ratio = if size.width > 0 {
+        visible_w as f32 / size.width as f32
+    } else {
+        0.0
+    };
+    /* 露出不到 1/3 就算「看不见」 */
+    let on_screen = ratio >= 0.34;
     /* 尺寸也不对（比如 158x26）就一起修 */
     let bad_size = size.width < 200 || size.height < 300;
 
     if on_screen && !bad_size {
         return;
     }
-    eprintln!("[sidebar] 窗口位置/尺寸异常（{:?} {:?}），重新吸边", pos, size);
+    eprintln!(
+        "[sidebar] 窗口位置/尺寸异常（{:?} {:?}，可见比例 {:.0}%），重新吸边",
+        pos, size, ratio * 100.0
+    );
 
     /* 先恢复成合理尺寸，再吸边 */
     if bad_size {

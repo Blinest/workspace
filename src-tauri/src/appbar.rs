@@ -98,11 +98,33 @@ fn _unused() {}
 /// ⚠ 换边（左 ↔ 右）时必须先 `ABM_REMOVE` 再 `ABM_NEW`：
 /// 一个 hwnd 只能注册一条边，直接 NEW 会失败，表现为
 /// 「贴到另一边后其他应用不再让位」。
+///
+/// ⚠⚠ **这里绝对不能再去 set_position / set_size 窗口。**
+/// 以前会按 ABM_QUERYPOS 的结果摆窗口，但 QUERYPOS 会把「自己已经
+/// 占掉的那条边」也算进扣减里，于是每调一次位置就被推一段：
+///   吸附 → register → 窗口被推 → 用户看到的「左右来回跳」
+///   开启占位 → 同一套逻辑再跑一遍 → 还是跳
+/// 现在改成：**AppBar 只负责登记占位矩形，窗口位置完全由吸附逻辑决定。**
 pub fn register(win: &WebviewWindow, edge: u32, rect: Rect) -> bool {
     let Some(hwnd) = hwnd_of(win) else {
         eprintln!("[appbar] 拿不到 HWND，跳过注册");
         return false;
     };
+
+    /* ⚠ 安全闸：矩形必须在某块屏幕内，且尺寸像样。
+       窗口还没上屏时 outer_position 会返回哨兵值（-32000 等），
+       尺寸也可能是 0。把这种矩形登记成 AppBar，会把整块屏幕外的
+       空间「占」下来，窗口随后被钉在屏幕外 —— 看起来就是窗口消失/宽度 0。 */
+    if rect.left <= -30000 || rect.top <= -30000
+        || rect.right - rect.left < 100
+        || rect.bottom - rect.top < 100
+    {
+        eprintln!(
+            "[appbar] 拒绝登记异常矩形 ({}, {})-({}, {})",
+            rect.left, rect.top, rect.right, rect.bottom
+        );
+        return false;
+    }
 
     /* 已经注册过：如果边没变，只更新位置；变了就整体重来 */
     let was = *REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
@@ -125,39 +147,33 @@ pub fn register(win: &WebviewWindow, edge: u32, rect: Rect) -> bool {
         *REGISTERED.lock().unwrap_or_else(|e| e.into_inner()) = true;
         *CUR_EDGE.lock().unwrap_or_else(|e| e.into_inner()) = edge;
 
-        /* 先问位置：系统会根据其它 AppBar/任务栏调整这个矩形 */
-        let mut q = make_data(hwnd, edge, rect);
-        SHAppBarMessage(ABM_QUERYPOS, &mut q);
-        /* 宽度以我们自己为准（系统可能因为别家占位而压窄） */
-        match edge {
-            ABE_RIGHT => {
-                q.rect.left = q.rect.right - (rect.right - rect.left);
-            }
-            ABE_LEFT => {
-                q.rect.right = q.rect.left + (rect.right - rect.left);
-            }
-            _ => {}
-        }
-        let mut s = make_data(hwnd, edge, q.rect);
-        SHAppBarMessage(ABM_SETPOS, &mut s);
-        /* 按系统最终定下的位置摆窗口 */
-        let _ = win.set_position(tauri::PhysicalPosition::new(s.rect.left, s.rect.top));
-        let _ = win.set_size(tauri::PhysicalSize::new(
-            (s.rect.right - s.rect.left).max(1) as u32,
-            (s.rect.bottom - s.rect.top).max(1) as u32,
-        ));
+        /* 直接把**窗口自己的矩形**登记成占位。
+           不调 QUERYPOS —— 它会把本 AppBar 已占的区域也扣掉，
+           导致每轮位置漂移。我们只是想「按我现在的位置占住这块」，
+           窗口在哪，占位就该在哪。 */
+        let mut s = make_data(hwnd, edge, rect);
+        let set_ok = SHAppBarMessage(ABM_SETPOS, &mut s);
         eprintln!(
-            "[appbar] 已注册 {} 侧占位：({}, {})-({}, {})",
+            "[appbar] 已注册{}侧占位：({}, {})-({}, {}) setpos={}",
             if edge == ABE_RIGHT { "右" } else { "左" },
-            s.rect.left, s.rect.top, s.rect.right, s.rect.bottom
+            rect.left, rect.top, rect.right, rect.bottom, set_ok
         );
         true
     }
 }
 
-/// 更新占位区域（窗口被拖动/改尺寸后调用）
+/// 更新占位区域（窗口被拖动/改尺寸后调用）。
+///
+/// ⚠ 同样只登记矩形，**不移动窗口**。
 pub fn update(win: &WebviewWindow, edge: u32, rect: Rect) {
     if !*REGISTERED.lock().unwrap_or_else(|e| e.into_inner()) {
+        return;
+    }
+    /* 同样的安全闸：异常矩形不登记 */
+    if rect.left <= -30000 || rect.top <= -30000
+        || rect.right - rect.left < 100
+        || rect.bottom - rect.top < 100
+    {
         return;
     }
     /* 换边不算「更新」，交给 register 走完整流程 */
@@ -168,21 +184,8 @@ pub fn update(win: &WebviewWindow, edge: u32, rect: Rect) {
     }
     let Some(hwnd) = hwnd_of(win) else { return };
     unsafe {
-        let mut q = make_data(hwnd, edge, rect);
-        SHAppBarMessage(ABM_QUERYPOS, &mut q);
-        match edge {
-            ABE_RIGHT => q.rect.left = q.rect.right - (rect.right - rect.left),
-            ABE_LEFT => q.rect.right = q.rect.left + (rect.right - rect.left),
-            _ => {}
-        }
-        let mut s = make_data(hwnd, edge, q.rect);
+        let mut s = make_data(hwnd, edge, rect);
         SHAppBarMessage(ABM_SETPOS, &mut s);
-        /* 窗口也摆到系统最终定下的位置，避免「占位在左边、窗口还在右边」 */
-        let _ = win.set_position(tauri::PhysicalPosition::new(s.rect.left, s.rect.top));
-        let _ = win.set_size(tauri::PhysicalSize::new(
-            (s.rect.right - s.rect.left).max(1) as u32,
-            (s.rect.bottom - s.rect.top).max(1) as u32,
-        ));
     }
 }
 
@@ -208,10 +211,17 @@ pub fn unregister(win: &WebviewWindow) {
         eprintln!("[appbar] 已取消占位");
     }
     *g = false;
+    /* 清掉去抖记录：下次重新登记时不能被误判成「矩形没变」而跳过 */
+    *LAST_RECT.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// 前端/隐藏时用：只要用户开着「占住屏幕边缘」，就按窗口实际所在的边
 /// 重新注册一次。贴到另一边、或从隐藏状态呼出后调用它，占位就能跟上。
+///
+/// ⚠ 加了「矩形没变就跳过」的判断：吸附动画过程中位置每帧都在变，
+/// 如果每一帧都重新 SETPOS，占位区会跟着来回抖，其他应用的工作区
+/// 也在跟着变 —— 表现出来就是整屏幕在跳。这里只在**真正落位后**
+/// 才更新一次。
 pub fn resync(app: &AppHandle) {
     if !is_wanted() {
         return;
@@ -221,11 +231,28 @@ pub fn resync(app: &AppHandle) {
     if !win.is_visible().unwrap_or(false) {
         return;
     }
-    if let Some(r) = window_rect(&win) {
-        let e = edge_of(&win);
-        register(&win, e, r);
+    let Some(r) = window_rect(&win) else { return };
+
+    /* 和上次登记的矩形一样就什么都不做（防止动画/轮询期间反复 SETPOS） */
+    {
+        let mut last = LAST_RECT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(prev) = *last {
+            if prev.left == r.left && prev.top == r.top
+                && prev.right == r.right && prev.bottom == r.bottom
+                && *REGISTERED.lock().unwrap_or_else(|e| e.into_inner())
+            {
+                return;
+            }
+        }
+        *last = Some(r);
     }
+
+    let e = edge_of(&win);
+    register(&win, e, r);
 }
+
+/// 上次登记的占位矩形（用于去抖）
+static LAST_RECT: Mutex<Option<Rect>> = Mutex::new(None);
 
 /// 当前窗口的物理矩形
 pub fn window_rect(win: &WebviewWindow) -> Option<Rect> {
@@ -240,24 +267,52 @@ pub fn window_rect(win: &WebviewWindow) -> Option<Rect> {
 }
 
 /// 判断窗口贴的是左边缘还是右边缘（用于决定 AppBar 的 edge）
+///
+/// ⚠ 不能只看「窗口中心在屏幕中线哪边」——窗口被拖到屏幕中间时
+/// 这个判断会在左右之间反复翻转，占位就跟着来回换边，
+/// 表现出来就是「开占位后左右跳」。这里改成按**离哪条边更近**算，
+/// 并且左右相差不到 5% 时保持上一次的选择（带滞回），避免临界抖动。
 pub fn edge_of(win: &WebviewWindow) -> u32 {
     if let Ok(Some(mon)) = win.current_monitor() {
         let mp = mon.position();
         let ms = mon.size();
         if let Some(r) = window_rect(win) {
-            let c = mp.x + ms.width as i32 / 2;
-            let wc = (r.left + r.right) / 2;
-            return if wc >= c { ABE_RIGHT } else { ABE_LEFT };
+            let ml = mp.x as i64;
+            let mr = ml + ms.width as i64;
+            let dist_l = (r.left as i64 - ml).abs();
+            let dist_r = (mr - r.right as i64).abs();
+            let span = (mr - ml).max(1);
+            let hysteresis = (span as f64 * 0.05) as i64;   /* 5% 死区 */
+            if (dist_l - dist_r).abs() <= hysteresis {
+                /* 太接近，沿用上一次；没有记录就按右 */
+                return *CUR_EDGE_FOR_EDGE.lock().unwrap_or_else(|e| e.into_inner());
+            }
+            let e = if dist_l <= dist_r { ABE_LEFT } else { ABE_RIGHT };
+            *CUR_EDGE_FOR_EDGE.lock().unwrap_or_else(|e| e.into_inner()) = e;
+            return e;
         }
     }
     ABE_RIGHT
 }
+
+/// edge_of 的滞回记忆（避免临界位置左右翻）
+static CUR_EDGE_FOR_EDGE: Mutex<u32> = Mutex::new(ABE_RIGHT);
 
 /// 给外部（命令）用：注册 / 取消
 pub fn set_enabled(app: &AppHandle, on: bool) {
     set_wanted(on);
     let Some(win) = app.get_webview_window(crate::sidebar::LABEL) else { return };
     if on {
+        /* ⚠ 只登记，**绝不能移动窗口**。
+           开启「占住屏幕边缘」是一个开关行为，用户期望的是
+           「我的侧边栏原地不动，只是别的窗口从此会给我让位」，
+           而不是「点了开关之后侧边栏自己跑一遍」。
+           所以这里：
+             1) 先确认窗口在可见范围内（不在才吸回来，这是兜底）
+             2) 然后用它当前的真实矩形登记占位
+           注意校验「矩形是否安全」交给 register 里的安全闸，
+           这里不做任何 set_position / 吸附动画。 */
+        let _ = crate::sidebar::ensure_on_screen(app, &win);
         if let Some(r) = window_rect(&win) {
             let e = edge_of(&win);
             register(&win, e, r);
