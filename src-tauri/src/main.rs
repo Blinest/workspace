@@ -13,6 +13,23 @@ mod kvstore;
 
 use tauri::Manager;
 
+/// 读用户是否开着「占住屏幕边缘」。
+///
+/// 开关存在本地库的 dsh.worktable.appbar.v1，但 Rust 侧没有直接读库的通道，
+/// 所以前端每次切换时**顺手写一个标记文件**（appbar.flag，内容 "1"/"0"）。
+/// 启动时读这个文件即可，比等前端 invoke 稳得多 ——
+/// 主窗口隐藏时前端的定时器不一定会跑。
+fn sidebar_wants_appbar(app: &tauri::AppHandle) -> bool {
+    use tauri::Manager;
+    if let Ok(dir) = app.path().app_config_dir() {
+        let p = dir.join("appbar.flag");
+        if let Ok(txt) = std::fs::read_to_string(p) {
+            return txt.trim() == "1";
+        }
+    }
+    false
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -39,6 +56,7 @@ fn main() {
             sidebar::get_hotkey,
             sidebar::set_hotkey,
             appbar::appbar_set,
+            appbar::appbar_save_flag,
             dragdrop::take_dropped_files,
             dragdrop::read_file_base64,
             dragdrop::drag_state,
@@ -103,14 +121,34 @@ fn main() {
                     }
                 });
             }
-            sidebar::spawn_hotkey_thread(handle.clone());
-            /* 预览窗口的专用线程：所有建窗/隐藏都在这里做，
+            sidebar::spawn_hotkey_thread(handle.clone());            /* 预览窗口的专用线程：所有建窗/隐藏都在这里做，
                避免 IPC 线程碰窗口 API 时死锁 */
             sidebar::spawn_preview_thread(handle.clone());
             /* 任务栏显示/隐藏会改变工作区高度，侧边栏要跟着长高/变矮 */
             sidebar::spawn_workarea_watcher(handle.clone());
             // 托管系统拖放（WebView2 会拦截 HTML 拖放事件）
             dragdrop::attach(&handle);
+            /* ⚠ 启动时在 Rust 侧直接恢复「占住屏幕边缘」。
+               以前只靠前端在 2500ms 后 invoke("appbar_set")，
+               但主窗口常常是隐藏的（用户只开侧边栏），
+               隐藏窗口里的定时器不一定跑，于是开关记录着 1
+               却从来没真正注册过占位 ——
+               表现为「界面上是开着的，但别的应用并不让位」。
+               这里读一次配置，等侧边栏上屏后再注册。 */
+            {
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    if !sidebar_wants_appbar(&h) {
+                        return;
+                    }
+                    /* 只把「用户想开」这个意图写进 Rust 侧的状态；
+                       resync 会在侧边栏真正显示出来时按实际位置注册占位。
+                       如果此刻侧边栏已经可见，这里顺带立即生效。 */
+                    appbar::set_wanted_only(true);
+                    appbar::resync(&h);
+                });
+            }
             // 后台拉起 3921 / 3923 / 3918；已在监听则跳过，失败只记日志不影响主窗口
             let _ = services::start_all();
             // 之后若某个服务意外退出，30s 内自动补起来

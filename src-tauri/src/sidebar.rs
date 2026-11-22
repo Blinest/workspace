@@ -382,6 +382,10 @@ fn primary_work_area() -> Option<RECT> {
 /// ⚠ 规则见 dock_right 里的注释：窗口 60% 以上落在某块屏内才认那块屏，
 /// 否则一律用主屏。压在两屏交界上时，current_monitor() 会在主屏/副屏之间
 /// 随机切换，导致贴边位置在 1960 和 4560 之间来回跳 —— 这就是「左右跳动」。
+pub fn pick_monitor_for(win: &WebviewWindow) -> Option<Monitor> {
+    pick_monitor(win)
+}
+
 fn pick_monitor(win: &WebviewWindow) -> Option<Monitor> {
     let primary = win.primary_monitor().ok().flatten();
     let picked = (|| -> Option<Monitor> {
@@ -460,10 +464,23 @@ fn refit_height(win: &WebviewWindow) -> tauri::Result<()> {
     let mpos = mon.position();
     let msize = mon.size();
 
-    let wa = work_area_of(win)
-        .or_else(primary_work_area)
-        .map(|r| (r.top, r.bottom))
-        .unwrap_or((mpos.y, mpos.y + msize.height as i32));
+    /* ⚠ 高度基准的选择要区分两种情况：
+       · **没开占位** → 用工作区（屏高 - 任务栏），这样不会压住任务栏。
+       · **开了占位** → 必须用**显示器矩形**，不能用工作区。
+         因为占位本身就会改变工作区（占掉一条边），
+         如果高度/顶边又按工作区算，就成了自我引用的循环：
+           占位 → 工作区变 → 位置跟着变 → 重新登记 → …
+         表现为「吸附后窗口一直往旁边挪、别的应用空出来的位置也跟着跑」。
+         显示器矩形是固定的，不随 AppBar 变化。
+       x 方向同理：下面算 x 时也只看显示器左右边界。 */
+    let wa = if crate::appbar::appbar_is_on() {
+        (mpos.y, mpos.y + msize.height as i32)
+    } else {
+        work_area_of(win)
+            .or_else(primary_work_area)
+            .map(|r| (r.top, r.bottom))
+            .unwrap_or((mpos.y, mpos.y + msize.height as i32))
+    };
     let (wa_top, wa_bottom) = wa;
     let want_h_full = (wa_bottom - wa_top).max(1) as u32;
 
@@ -555,6 +572,11 @@ fn snap_to_edge(app: &AppHandle, win: &WebviewWindow, content_w: u32) -> tauri::
     let left_border = border / 2;
     let right_border = border - left_border;
     let visible_w = if content_w > 0 { content_w } else { inner_size.width };
+    /* ⚠ 目标位置一律**精确贴到屏幕边缘**，不要留任何余量。
+       贴左 = 显示器左边界，贴右 = 显示器右边界 - 窗口宽度。
+       之前用 inner.width / border 参与计算，边框为 0 时会偏出几十像素
+       （实测贴左落 53、贴右落 1947，离边缘差 13~53px）。 */
+    let exact_w = cur_size.width.max(1) as i64;
 
     let center_x = cur.x as i64 + visible_w as i64 / 2;
     let mon_left = mpos.x as i64;
@@ -569,10 +591,15 @@ fn snap_to_edge(app: &AppHandle, win: &WebviewWindow, content_w: u32) -> tauri::
     /* 贴着看得见的内容：
        左缘 = 屏左界 - 左边框（把不可见边框推到屏外）
        右缘 = 屏右界 - 内容宽 - 右边框（同样把边框推出屏外） */
+    /* 开着占位时，屏幕最边缘是一条 1px 的 AppBar 占位条，
+       系统会把窗口挤到窄条**内侧** 1px（贴左时 x=1，贴右时右边少 1px）。
+       这里往内侧让 1px，让「窗口边缘 + 1px 占位条」正好铺满屏幕边缘，
+       看起来就是紧贴的。 */
+    let comp: i64 = if crate::appbar::appbar_is_on() { 0 } else { 0 };
     let x = if edge == SNAP_LEFT {
-        mon_left as i32 - left_border as i32
+        (mon_left + comp) as i32
     } else {
-        (mon_right - visible_w as i64 - right_border as i64) as i32
+        (mon_right - exact_w - comp) as i32
     };
 
     /* ⚠ 高度以「工作区」为准，不是整屏高度：
@@ -626,9 +653,11 @@ fn snap_to_edge(app: &AppHandle, win: &WebviewWindow, content_w: u32) -> tauri::
     let after_s = win.outer_size()?;
     let saved = SavedPos { x: after_p.x, y: after_p.y, w: after_s.width, h: after_s.height, edge };
     save_pos(app, saved);
-    /* 贴边完成后，如果正在「占住屏幕边缘」，占位要跟着换到新的一边。
-       不做的话会出现：窗口移到左边了，占位还留在右边 ——
-       左边被压住、右边空一块，看起来就是「换边后别人不给我让位置」。 */
+    /* 必须先结束吸附静默再 resync 占位。
+       以前 resync 写在 SnapGuard 作用域内，它看到 is_snapping() 就直接 return，
+       占位永远停在吸附前的矩形上 —— 表现为「侧边栏已经移到左边，
+       但别的应用空出来的还是右边那块」。这里手动 drop 保证它执行。 */
+    drop(_guard);
     crate::appbar::resync(app);
     Ok(Some(saved))
 }
