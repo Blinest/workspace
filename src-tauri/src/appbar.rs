@@ -226,6 +226,13 @@ pub fn resync(app: &AppHandle) {
     if !is_wanted() {
         return;
     }
+    /* ⚠ 吸附动画进行中不要重新登记：
+       动画每一帧都在改窗口位置，此时 SETPOS 会让占位区跟着抖，
+       工作区一变又反过来触发吸附 —— 形成「一直往另一边移动」。
+       等动画结束（SnapGuard drop）后再由调用方 resync 一次即可。 */
+    if crate::sidebar::is_snapping() {
+        return;
+    }
     let Some(win) = app.get_webview_window(crate::sidebar::LABEL) else { return };
     /* 窗口不可见时不要占位 —— 那块空间应该还给其他应用 */
     if !win.is_visible().unwrap_or(false) {

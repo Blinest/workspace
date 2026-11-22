@@ -443,10 +443,105 @@ pub fn ensure_on_screen(_app: &AppHandle, win: &WebviewWindow) -> tauri::Result<
     dock_right(win)
 }
 
+/// 只按当前工作区重算高度，**绝不动 x**。
+///
+/// 用于「工作区变了」（任务栏显隐、AppBar 自己占位）的情形：
+/// 这时候只需要让窗口高度贴合新的工作区，位置保持在原来那一边。
+/// 以前这里调的是 snap_to_edge()，它会重新选边 ——
+/// 而工作区变化恰恰是我们自己登记 AppBar 造成的，于是形成
+/// 「登记 → 工作区变 → 重新吸附 → 再登记」的自激循环，
+/// 表现就是「吸附完还一直往另一边移动」。
+fn refit_height(win: &WebviewWindow) -> tauri::Result<()> {
+    let cur_pos = win.outer_position()?;
+    let cur = win.outer_size()?;
+
+    let mon = pick_monitor(win);
+    let Some(mon) = mon else { return Ok(()) };
+    let mpos = mon.position();
+    let msize = mon.size();
+
+    let wa = work_area_of(win)
+        .or_else(primary_work_area)
+        .map(|r| (r.top, r.bottom))
+        .unwrap_or((mpos.y, mpos.y + msize.height as i32));
+    let (wa_top, wa_bottom) = wa;
+    let want_h_full = (wa_bottom - wa_top).max(1) as u32;
+
+    let inner_now = win.inner_size()?;
+    let dh = cur.height.saturating_sub(inner_now.height);
+    let want_h = want_h_full.saturating_sub(dh).max(1);
+
+    if (cur.height as i32 - (want_h + dh) as i32).abs() > 8 {
+        let _ = win.set_size(PhysicalSize::new(cur.width, want_h));
+        /* 高度变了，顶部要跟着工作区顶 —— 但 x 保持不动 */
+        let _ = win.set_position(PhysicalPosition::new(cur_pos.x, wa_top));
+    }
+    Ok(())
+}
+
+/// 吸附动画期间的「静默锁」。
+///
+/// 吸附会连续 set_position 十几帧，期间：
+///   · 工作区监视线程会看到「工作区变了」→ 重新吸附
+///   · AppBar resync 会按中间位置反复登记占位 → 又把工作区改掉
+/// 两者都会把窗口一路推着走。这个 guard 用 RAII 保证
+/// 动画结束（含提前 return）一定解除。
+struct SnapGuard;
+static SNAPPING: AtomicBool = AtomicBool::new(false);
+
+impl SnapGuard {
+    fn new() -> Self {
+        SNAPPING.store(true, Ordering::SeqCst);
+        SnapGuard
+    }
+}
+impl Drop for SnapGuard {
+    fn drop(&mut self) {
+        SNAPPING.store(false, Ordering::SeqCst);
+    }
+}
+/// 当前是否正在做吸附动画
+pub fn is_snapping() -> bool {
+    SNAPPING.load(Ordering::SeqCst)
+}
+
+/// 取「某个屏幕坐标点」所在的显示器（点在某块屏内才算）。
+///
+/// 点落在屏幕外时返回 None —— 调用方自己决定兜底。
+/// 这是判断「吸附基准」最稳的方式：以点为准，
+/// 与窗口尺寸、工作区、AppBar 都无关。
+fn monitor_at_point(win: &WebviewWindow, x: i32, y: i32) -> Option<Monitor> {
+    let mons = win.available_monitors().ok()?;
+    for m in &mons {
+        let mp = m.position();
+        let ms = m.size();
+        if x >= mp.x && x < mp.x + ms.width as i32
+            && y >= mp.y && y < mp.y + ms.height as i32
+        {
+            return Some(m.clone());
+        }
+    }
+    None
+}
+
 fn snap_to_edge(app: &AppHandle, win: &WebviewWindow, content_w: u32) -> tauri::Result<Option<SavedPos>> {
-    /* 选屏同样走 pick_monitor（60% 规则），避免压在两屏交界时
-       在主屏/副屏之间跳，导致吸附目标在 1960 和 4560 之间来回切。 */
-    let Some(mon) = pick_monitor(win) else { return Ok(None) };
+    /* ⚠ 吸附基准必须一次性确定，且以「**屏幕边缘**」为准。
+       旧逻辑用 pick_monitor(win)（按窗口 60% 落在哪块屏），
+       但吸附动画会逐帧移动窗口，一旦跨过 60% 阈值就会换屏、
+       目标点跟着换到另一块屏的边缘，于是窗口继续往那边跑 ——
+       这就是「吸附完还一直移动，一直移到另一侧」。
+
+       现在的规则：
+         · 拿**吸附开始时窗口中心**所在的那块屏（MONITOR_DEFAULTTONEAREST），
+           一次定死，动画过程中不再改。
+         · 目标点只取这块屏的**左边缘或右边缘**，与工作区/AppBar 无关。 */
+    let start = win.outer_position()?;
+    let cur_size0 = win.outer_size()?;
+    let mon = monitor_at_point(win,
+                               start.x + cur_size0.width as i32 / 2,
+                               start.y + cur_size0.height as i32 / 2)
+        .or_else(|| pick_monitor(win));
+    let Some(mon) = mon else { return Ok(None) };
     let msize = mon.size();
     let mpos = mon.position();
 
@@ -510,6 +605,9 @@ fn snap_to_edge(app: &AppHandle, win: &WebviewWindow, content_w: u32) -> tauri::
        位移越大感觉越顺，位移小于 6px 就直接跳（看不出差别）。 */
     let dx = x - cur.x;
     let dy = y - cur.y;
+    /* ⚠ 吸附动画期间要「静默」：工作区监视线程、AppBar resync 都别动，
+       否则它们会在动画中途再次触发吸附，窗口就一路被推着走。 */
+    let _guard = SnapGuard::new();
     if dx.abs() > 6 || dy.abs() > 6 {
         const FRAMES: i32 = 18;
         for i in 1..=FRAMES {
@@ -854,11 +952,16 @@ pub fn spawn_workarea_watcher(app: AppHandle) {
                     first = false;
                     continue;
                 }
+                /* ⚠ 工作区变化**不能**再触发吸附。
+                   我们自己登记 AppBar 就会改变工作区（占住一条边），
+                   于是：登记 → 工作区变 → 吸附 → 位置变 → 重新登记 → …
+                   这正是「吸附完侧边栏跟着界面一起往另一边一直移动」的原因。
+                   工作区变化只需要「把高度重算一下」，不需要重新选边。 */
                 if last == Some(cur) { continue; }
                 last = Some(cur);
-                /* 工作区变了（任务栏显示/隐藏、分辨率变化）：重新贴边，
-                   高度按新工作区重算 */
-                let _ = snap_to_edge(&app, &win, 0);
+                /* 吸附动画期间不要动窗口（会和动画抢 set_position） */
+                if is_snapping() { continue; }
+                let _ = refit_height(&win);
             }
         });
 }
