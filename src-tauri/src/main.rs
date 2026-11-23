@@ -59,6 +59,7 @@ fn main() {
             sidebar::get_main_hotkey,
             sidebar::set_main_hotkey,
             sidebar::reset_hotkeys,
+            sidebar::hk_stats,
             appbar::appbar_set,
             appbar::appbar_save_flag,
             config::config_get,

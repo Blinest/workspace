@@ -59,10 +59,85 @@ struct Msg {
     pt: Point,
 }
 
+/// 低级键盘钩子回调签名
+type HOOKPROC = extern "system" fn(code: i32, w_param: usize, l_param: isize) -> isize;
+/// `WH_KEYBOARD_LL`
+const WH_KEYBOARD_LL: i32 = 13;
+/// `WM_KEYDOWN` / `WM_SYSKEYDOWN`
+const WM_KEYDOWN: usize = 0x0100;
+const WM_SYSKEYDOWN: usize = 0x0104;
+
+/// 低级键盘钩子回调里要用的全局状态。
+///
+/// 为什么需要它：主窗口隐藏后它不是前台窗口，页面收不到 keydown；
+/// 而 RegisterHotKey 没有「连按两下」的概念（注册了会吞掉整个按键）。
+/// 所以改用 WH_KEYBOARD_LL 自己判断连按 —— 它只**观察**按键，不拦截。
+static HK_TARGET_VK: AtomicU32 = AtomicU32::new(0x10);
+static HK_LAST_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static HK_APP: Mutex<Option<tauri::AppHandle>> = Mutex::new(None);
+/// 钩子收到的按键总数（调试用：判断钩子是否真的在工作）
+static HK_SEEN: AtomicU32 = AtomicU32::new(0);
+/// 钩子判定为「双击」的次数
+static HK_FIRED: AtomicU32 = AtomicU32::new(0);
+
+/// 调试：钩子统计
+#[tauri::command]
+pub fn hk_stats() -> Result<String, String> {
+    Ok(format!(
+        "seen={} fired={} target={}",
+        HK_SEEN.load(Ordering::Relaxed),
+        HK_FIRED.load(Ordering::Relaxed),
+        HK_TARGET_VK.load(Ordering::Relaxed)
+    ))
+}
+
+/// 低级键盘钩子：只看不拦，判断「连按两次某个键」。
+extern "system" fn keyboard_hook(code: i32, w_param: usize, l_param: isize) -> isize {
+    /* 无条件计数：用来确认钩子到底有没有被系统调用 */
+    HK_SEEN.fetch_add(1, Ordering::Relaxed);
+    if code >= 0 && (w_param == WM_KEYDOWN || w_param == WM_SYSKEYDOWN) {
+        /* KBDLLHOOKSTRUCT 的第一个字段就是 vkCode */
+        let vk = unsafe { *(l_param as *const u32) };
+        let target = HK_TARGET_VK.load(Ordering::Relaxed);
+        if target != 0 && vk == target {
+            let now = std::time::Instant::now();
+            let mut hit = false;
+            if let Ok(mut g) = HK_LAST_AT.lock() {
+                match *g {
+                    Some(prev) if now.duration_since(prev).as_millis() < 400 => {
+                        *g = None;
+                        hit = true;
+                    }
+                    _ => *g = Some(now),
+                }
+            }
+            if hit {
+                HK_FIRED.fetch_add(1, Ordering::Relaxed);
+                if let Ok(g) = HK_APP.lock() {
+                    if let Some(app) = g.as_ref() {
+                        let a2 = app.clone();
+                        /* 别在钩子回调里做重活：会拖慢全系统的键盘响应 */
+                        std::thread::spawn(move || {
+                            let _ = show_main(a2);
+                        });
+                    }
+                }
+            }
+        }
+    }
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, w_param, l_param) }
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn RegisterHotKey(hwnd: *mut c_void, id: i32, fs_modifiers: u32, vk: u32) -> i32;
     fn UnregisterHotKey(hwnd: *mut c_void, id: i32) -> i32;
+    /* 低级键盘钩子：窗口隐藏时也能收到按键（RegisterHotKey 做不到「双击」） */
+    fn SetWindowsHookExW(id_hook: i32, lpfn: HOOKPROC, hmod: *mut c_void, thread_id: u32) -> *mut c_void;
+    fn UnhookWindowsHookEx(hhk: *mut c_void) -> i32;
+    fn CallNextHookEx(hhk: *mut c_void, code: i32, w_param: usize, l_param: isize) -> isize;
+    fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+    fn GetLastError() -> u32;
     fn GetMessageW(msg: *mut Msg, hwnd: *mut c_void, min: u32, max: u32) -> i32;
     fn TranslateMessage(msg: *const Msg) -> i32;
     fn DispatchMessageW(msg: *const Msg) -> isize;
@@ -962,6 +1037,10 @@ fn hotkey_text(mods: u32, vk: u32) -> String {
     if mods & MOD_SHIFT != 0 { s.push_str("Shift+"); }
     if mods & MOD_WIN != 0 { s.push_str("Win+"); }
     let key = match vk {
+        0x10 => "Shift".to_string(),
+        0x11 => "Ctrl".to_string(),
+        0x12 => "Alt".to_string(),
+        0x5B | 0x5C => "Win".to_string(),
         0x20 => "Space".to_string(),
         0x0D => "Enter".to_string(),
         0x09 => "Tab".to_string(),
@@ -1080,9 +1159,24 @@ pub fn spawn_hotkey_thread(app: AppHandle) {
                 }
                 ok
             } else {
-                eprintln!("[sidebar] 主窗口唤起键 {}（窗口内生效，不占全局）", double_tap_text(mhk_mods, mhk_vk));
+                eprintln!("[sidebar] 主窗口唤起键 {}（双击手势，用键盘钩子监听）", double_tap_text(mhk_mods, mhk_vk));
                 false
             };
+
+            /* 双击手势：主窗口隐藏后页面收不到按键，
+               所以用低级键盘钩子在这里监听（只看不拦，不影响正常打字）。 */
+            HK_TARGET_VK.store(mhk_vk, Ordering::Relaxed);
+            if let Ok(mut g) = HK_APP.lock() { *g = Some(app.clone()); }
+            /* ⚠ HMODULE 传当前进程的模块句柄，不要传 null。
+               低级钩子虽然文档说 hMod 可为 null，但部分环境会因此安装失败。 */
+            let hmod = GetModuleHandleW(std::ptr::null());
+            let hhook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_hook, hmod, 0);
+            if hhook.is_null() {
+                let err = GetLastError();
+                eprintln!("[sidebar] 键盘钩子安装失败（错误码 {}）", err);
+            } else {
+                eprintln!("[sidebar] 键盘钩子已安装，监听 {:?}", hotkey_text(0, mhk_vk));
+            }
 
             /* 监视线程：发现配置变了就往热键线程投一条自定消息 */
             let _ = std::thread::Builder::new()
@@ -1170,6 +1264,9 @@ pub fn spawn_hotkey_thread(app: AppHandle) {
             UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID);
             if main_hk_ok {
                 UnregisterHotKey(std::ptr::null_mut(), MAIN_HOTKEY_ID);
+            }
+            if !hhook.is_null() {
+                UnhookWindowsHookEx(hhook);
             }
         });
 }
