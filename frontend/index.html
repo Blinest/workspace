@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.8.5 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.8.6 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -1773,7 +1773,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.5</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.6</span>
   </div>
 </div>
 
@@ -8641,6 +8641,57 @@ async function gradeAI(){
       .then(function(){ svcTestEl.disabled = false; });
   });
 
+  /* 主窗口唤起键：默认双击 Shift。
+     ⚠ 不能用全局热键实现「双击」——
+       曾经注册过 mods=0 + VK_SPACE，结果全局拦走所有空格，
+       用户在别的程序里都没法按空格。所以：
+         · 主窗口在前台时 → 这里监听双击 Shift，直接激活自己
+         · 主窗口不在前台 → 侧边栏的全局热键先把它叫出来 */
+  var MAIN_HK_KEY = "dsh.worktable.hkMain.v1";
+  window.__hkMain = (function(){
+    try {
+      var o = JSON.parse(localStorage.getItem(MAIN_HK_KEY) || "null");
+      if (o && typeof o.mods === "number" && typeof o.vk === "number") return o;
+    } catch(e){}
+    return { mods: 0, vk: 0x10 };   /* 默认双击 Shift */
+  })();
+
+  (function(){
+    var lastShiftAt = 0;
+    function vkOfKey(ev){
+      var k = ev.key;
+      if (k === "Shift") return 0x10;
+      if (k === "Control") return 0x11;
+      if (k === "Alt") return 0x12;
+      if (k === "Meta") return 0x5B;
+      if (k === " ") return 0x20;
+      if (k === "Tab") return 0x09;
+      if (k === "Enter") return 0x0D;
+      if (k === "Escape") return 0x1B;
+      if (/^F([1-9]|1[0-2])$/.test(k)) return 0x70 + (parseInt(k.slice(1),10) - 1);
+      if (/^[0-9]$/.test(k)) return k.charCodeAt(0);
+      if (/^[a-zA-Z]$/.test(k)) return k.toUpperCase().charCodeAt(0);
+      return 0;
+    }
+    document.addEventListener('keydown', function(ev){
+      var hk = window.__hkMain || { mods: 0, vk: 0x10 };
+      /* 带修饰键的组合交给 Rust 全局热键，这里不重复处理 */
+      if (hk.mods !== 0) return;
+      if (vkOfKey(ev) !== hk.vk) return;
+      /* 双击：350ms 内按两次 */
+      var now = Date.now();
+      if (now - lastShiftAt < 350) {
+        lastShiftAt = 0;
+        try {
+          var inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+          if (inv) inv("show_main").catch(function(){});
+        } catch(e){}
+        return;
+      }
+      lastShiftAt = now;
+    }, true);
+  })();
+
   /* ================= 快捷键设置 =================
      四个可改的键：
        hkInput       唤起侧边栏（全局，Rust 注册）
@@ -8680,6 +8731,10 @@ async function gradeAI(){
   }
   function keyOf(ev){
     var k = ev.key;
+    if (k === "Shift") return { vk: 0x10, text: "Shift" };
+    if (k === "Control") return { vk: 0x11, text: "Ctrl" };
+    if (k === "Alt") return { vk: 0x12, text: "Alt" };
+    if (k === "Meta") return { vk: 0x5B, text: "Win" };
     if (k === " " || ev.code === "Space") return { vk: 0x20, text: "Space" };
     if (k === "Enter") return { vk: 0x0D, text: "Enter" };
     if (k === "Tab") return { vk: 0x09, text: "Tab" };
@@ -8729,10 +8784,20 @@ async function gradeAI(){
       if (t && hkMainInput) hkMainInput.value = t;
     }).catch(function(){ if (hkMainInput) hkMainInput.value = "双击 Space"; });
 
+    /* 主窗口唤起键：以本地存储为准（双击手势走页面逻辑） */
+    if (hkMainInput) {
+      var mh = window.__hkMain || { mods: 0, vk: 0x10 };
+      hkMainInput.value = dblText(mh.mods, mh.vk, vkName(mh.vk));
+    }
+
     if (hkPaneInput)  hkPaneInput.value  = hkText(window.__hkPane.mods, window.__hkPane.vk, vkName(window.__hkPane.vk));
     if (hkCloseInput) hkCloseInput.value = dblText(window.__hkClose.mods, window.__hkClose.vk, vkName(window.__hkClose.vk));
   }
   function vkName(vk){
+    if (vk === 0x10) return "Shift";
+    if (vk === 0x11) return "Ctrl";
+    if (vk === 0x12) return "Alt";
+    if (vk === 0x5B) return "Win";
     if (vk === 0x20) return "Space";
     if (vk === 0x0D) return "Enter";
     if (vk === 0x09) return "Tab";
@@ -8750,11 +8815,15 @@ async function gradeAI(){
     box.addEventListener("keydown", function(ev){
       ev.preventDefault();
       ev.stopPropagation();
-      /* 只按修饰键本身 → 等下一个键，不要当成组合 */
-      if (ev.key === "Control" || ev.key === "Alt" || ev.key === "Shift" || ev.key === "Meta") return;
+      /* 只按修饰键本身 → 等下一个键，不要当成组合。
+         ⚠ 例外：允许「双击 Shift」这类纯修饰键手势（opts.double 时）。 */
+      var isModKey = (ev.key === "Control" || ev.key === "Alt" || ev.key === "Shift" || ev.key === "Meta");
+      if (isModKey && !opts.double) return;
       var k = keyOf(ev);
       if (!k) { if (hkHotResult) hkHotResult.textContent = "这个键不支持，换一个"; return; }
       var m = modsOf(ev);
+      /* 单独按修饰键时，它自己既是「键」又不该算修饰键 */
+      if (isModKey) { m = 0; }
       if (opts.needMod && !m) {
         if (hkHotResult) hkHotResult.textContent = "这个快捷键至少要一个修饰键";
         return;
@@ -8792,13 +8861,26 @@ async function gradeAI(){
     needMod: false,      /* 允许「双击某键」 */
     double: true,
     apply: function(p){
-      invoke("set_main_hotkey", { mods: p.mods, vk: p.vk }).then(function(r){
-        var s = String(r);
-        if (hkHotResult) hkHotResult.textContent = s.indexOf("ok:") === 0 ? "✓ 已保存" : s.replace(/^\w+:/, "");
+      var o = { mods: p.mods, vk: p.vk };
+      /* 先存本地（双击手势由页面自己判断） */
+      saveLocalHk(MAIN_HK_KEY, o);
+      window.__hkMain = o;
+      /* 带修饰键的组合额外注册成全局热键，这样别的程序里也能叫回主窗口。
+         纯双击手势不注册全局 —— 否则会像空格那样被全局拦走。 */
+      if (p.mods !== 0) {
+        invoke("set_main_hotkey", { mods: p.mods, vk: p.vk }).then(function(r){
+          var s = String(r);
+          if (hkHotResult) hkHotResult.textContent = s.indexOf("ok:") === 0 ? "✓ 已保存（全局）" : s.replace(/^\w+:/, "");
+          fillHkAll();
+        }).catch(function(e){
+          if (hkHotResult) hkHotResult.textContent = "✕ " + ((e && e.message) || e);
+        });
+      } else {
+        /* 撤掉之前可能注册过的全局键 */
+        invoke("set_main_hotkey", { mods: 0, vk: p.vk }).catch(function(){});
+        if (hkHotResult) hkHotResult.textContent = "✓ 已保存（双击，窗口内生效）";
         fillHkAll();
-      }).catch(function(e){
-        if (hkHotResult) hkHotResult.textContent = "✕ " + ((e && e.message) || e);
-      });
+      }
     }
   });
 
@@ -8831,8 +8913,10 @@ async function gradeAI(){
     invoke("reset_hotkeys").catch(function(){});
     try { localStorage.removeItem(HK_PANE_KEY); } catch(e){}
     try { localStorage.removeItem(HK_CLOSE_KEY); } catch(e){}
-    window.__hkPane  = { mods: 2, vk: 0x09 };
-    window.__hkClose = { mods: 0, vk: 0x1B };
+    try { localStorage.removeItem(MAIN_HK_KEY); } catch(e){}
+    window.__hkPane  = { mods: 2, vk: 0x09 };     /* Ctrl+Tab */
+    window.__hkClose = { mods: 0, vk: 0x1B };     /* 双击 Esc */
+    window.__hkMain  = { mods: 0, vk: 0x10 };     /* 双击 Shift */
     fillHkAll();
     if (hkHotResult) hkHotResult.textContent = "已恢复默认";
   });
@@ -10338,6 +10422,10 @@ document.querySelectorAll(".lg-head").forEach(function(h){
 
   var navIdx = -1;       /* 当前行索引；-1 = 还在页签栏 */
   var navPane = null;    /* 当前导航所属的页签 id */
+  /* 上一次按「收起键」的时间。⚠ 必须在这里声明 ——
+     之前只在下面用了却没声明，一按就抛 ReferenceError，
+     于是「连按两次收起」完全没反应（而且报错被 try/catch 吞掉，看不出原因）。 */
+  var lastEscAt = 0;
 
   function curPaneId(){
     var t = document.querySelector('#tabs .dshell-tabOn');
@@ -10427,13 +10515,19 @@ document.querySelectorAll(".lg-head").forEach(function(h){
       return;
     }
 
+    /* ⚠ 输入框判断必须放在 Esc 处理**之后**：
+       在设置页点过输入框后焦点会留在框里，
+       如果先 return，Esc 永远走不到「连按收起」——
+       表现为「双击 Esc 没反应」（实测就是这个原因）。 */
+    var typing = isTyping(ev.target);
+
     /* 正在输入框里打字时，不要劫持 Tab / 方向键 */
-    if (isTyping(ev.target)) return;
+    if (typing && !isCloseKey) return;
 
     /* Tab / Shift+Tab
        还在页签栏 → Tab 进入子区域（Shift+Tab 不拦，留给浏览器反向走）
        已在子区域 → Tab 下一行、Shift+Tab 退回页签栏 */
-    if (ev.key === 'Tab' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+    if (!typing && ev.key === 'Tab' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
       if (navIdx < 0) {
         if (!ev.shiftKey && enterRows()) { ev.preventDefault(); }
         return;                       /* 没进去就放行，让浏览器按默认顺序走 */
