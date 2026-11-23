@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.8.8 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.8.9 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -1773,7 +1773,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.8</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.9</span>
   </div>
 </div>
 
@@ -8712,7 +8712,6 @@ async function gradeAI(){
 
   /* 当前待保存的组合（按下按键时填进来，失焦/回车时才提交） */
   var hkPending = {};   /* { 哪个输入框: {mods, vk, text} } */
-
   function invoke(cmd, args){
     try {
       var iv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
@@ -8780,11 +8779,11 @@ async function gradeAI(){
       if (t && hkInput) hkInput.value = t;
     }).catch(function(){ if (hkInput) hkInput.value = "Ctrl+Alt+Space"; });
 
-    invoke("get_main_hotkey").then(function(t){
-      if (t && hkMainInput) hkMainInput.value = t;
-    }).catch(function(){ if (hkMainInput) hkMainInput.value = "双击 Space"; });
-
-    /* 主窗口唤起键：以本地存储为准（双击手势走页面逻辑） */
+    /* ⚠ 主窗口唤起键**只用本地存储**（window.__hkMain）。
+       以前这里还会异步 invoke("get_main_hotkey") 再覆盖一次 ——
+       那是读文件的，时序上可能读到还没写完的旧值，
+       表现为「恢复默认后输入框还显示刚才改的键」。
+       本地值才是页面真正用来判断的那个。 */
     if (hkMainInput) {
       var mh = window.__hkMain || { mods: 2, vk: 0x51 };
       hkMainInput.value = dblText(mh.mods, mh.vk, vkName(mh.vk));
@@ -8828,12 +8827,19 @@ async function gradeAI(){
         if (hkHotResult) hkHotResult.textContent = "这个快捷键至少要一个修饰键";
         return;
       }
+      hkPending = hkPending || {};         /* 防御：别处可能把它置空 */
       hkPending[box.id] = { mods: m, vk: k.vk, text: k.text };
       box.value = opts.double && m === 0 ? ("双击 " + k.text) : hkText(m, k.vk, k.text);
-      if (hkHotResult) hkHotResult.textContent = "回车或点别处生效";
+      if (hkHotResult) hkHotResult.textContent = "已记录，正在保存…";
+      /* ⚠ 立刻提交，不要等 blur。
+         WebView2 里输入框不一定真能拿到焦点，
+         blur 事件常常永远不来 —— 这样用户按了键却什么都没保存
+         （表现为「改了不生效」）。 */
+      commit();
     });
     /* 回车 / 失焦 → 提交 */
     function commit(){
+      if (!hkPending) hkPending = {};      /* 防御：别处可能把它置空 */
       var p = hkPending[box.id];
       if (!p) return;
       delete hkPending[box.id];
@@ -8862,22 +8868,32 @@ async function gradeAI(){
     double: true,
     apply: function(p){
       var o = { mods: p.mods, vk: p.vk };
-      /* 先存本地（双击手势由页面自己判断） */
-      saveLocalHk(MAIN_HK_KEY, o);
-      window.__hkMain = o;
-      /* 带修饰键的组合额外注册成全局热键，这样别的程序里也能叫回主窗口。
-         纯双击手势不注册全局 —— 否则会像空格那样被全局拦走。 */
+      /* ⚠ 顺序很重要：**先注册成功，再写本地**。
+         以前反过来 —— 先把 window.__hkMain 和 localStorage 改了，
+         结果注册失败（被别的程序占用）时，
+         本地配置已经是新值、实际生效的却还是旧热键，
+         界面显示和真实行为对不上。 */
       if (p.mods !== 0) {
         invoke("set_main_hotkey", { mods: p.mods, vk: p.vk }).then(function(r){
           var s = String(r);
-          if (hkHotResult) hkHotResult.textContent = s.indexOf("ok:") === 0 ? "✓ 已保存（全局）" : s.replace(/^\w+:/, "");
+          if (s.indexOf("ok:") === 0) {
+            saveLocalHk(MAIN_HK_KEY, o);
+            window.__hkMain = o;
+            if (hkHotResult) hkHotResult.textContent = "✓ 已保存（全局）";
+          } else {
+            /* 没注册成功 → 本地保持原样 */
+            if (hkHotResult) hkHotResult.textContent = s.replace(/^\w+:/, "");
+          }
           fillHkAll();
         }).catch(function(e){
           if (hkHotResult) hkHotResult.textContent = "✕ " + ((e && e.message) || e);
+          fillHkAll();
         });
       } else {
-        /* 撤掉之前可能注册过的全局键 */
+        /* 双击手势：撤掉之前可能注册过的全局键，然后写本地 */
         invoke("set_main_hotkey", { mods: 0, vk: p.vk }).catch(function(){});
+        saveLocalHk(MAIN_HK_KEY, o);
+        window.__hkMain = o;
         if (hkHotResult) hkHotResult.textContent = "✓ 已保存（双击，窗口内生效）";
         fillHkAll();
       }
@@ -8917,7 +8933,15 @@ async function gradeAI(){
     window.__hkPane  = { mods: 2, vk: 0x09 };     /* Ctrl+Tab */
     window.__hkClose = { mods: 0, vk: 0x1B };     /* 双击 Esc */
     window.__hkMain  = { mods: 2, vk: 0x51 };     /* Ctrl+Q */
-    fillHkAll();
+    /* ⚠ 光调用 reset_hotkeys 不够：它写的是 main-hotkey.txt，
+       而 fillHkAll 里的 get_main_hotkey 是异步读那次文件 ——
+       时序上可能读到旧值，界面就还显示改过的键。
+       这里显式再注册一次默认值，并等它完成后再刷界面。 */
+    invoke("set_main_hotkey", { mods: 2, vk: 0x51 }).then(function(){
+      fillHkAll();
+    }).catch(function(){
+      fillHkAll();
+    });
     if (hkHotResult) hkHotResult.textContent = "已恢复默认";
   });
   /* ⚠ 勾选框的状态必须**等 kv 数据就绪**再读。
@@ -9468,26 +9492,13 @@ async function gradeAI(){
   if (appbarChk) appbarChk.addEventListener("change", applyAppbar);
   if (rightClickChk) rightClickChk.addEventListener("change", applyRightClick);
 
-  /* 3) 快捷键：按下组合键就立刻注册并保存，不再点保存按钮 */
-  if (hkInput) {
-    var _oldKeydown = hkInput.onkeydown;
-    hkInput.addEventListener("keydown", function(ev){
-      if (!hkPending) return;
-      var mods = hkPending.mods, vk = hkPending.vk;
-      hkPending = null;
-      invoke("set_hotkey", { mods: mods, vk: vk }).then(function(r){
-        var s = String(r || "");
-        if (s.indexOf("ok:") === 0) {
-          hkInput.value = s.slice(3);
-          hkResult.textContent = "✓ 快捷键已改为 " + hkInput.value;
-          try { localStorage.setItem("dsh.worktable.hotkey.v1", hkInput.value); } catch(e){}
-          try { hkInput.dispatchEvent(new Event("hk-changed")); } catch(e){}
-        } else {
-          hkResult.textContent = "✕ " + s.replace(/^\w+:/, "");
-        }
-      });
-    });
-  }
+  /* ⚠ 这里曾经还有一段「旧版快捷键」逻辑：
+     它期望 hkPending 是单个对象（{mods, vk}），并且处理完就把它置成 null。
+     而新版把 hkPending 当成「按输入框 id 分组」的映射表。
+     两者共存的结果是：按一次键 → 旧逻辑把 hkPending 置 null →
+     新逻辑再 `hkPending[box.id] = ...` 直接抛错（错误被 try 吞掉）→
+     输入框看着变了，但**从来没有真的保存**。
+     现在只保留上面 bindHkBox 那一套。 */
 
   /* 启动时的占位恢复**由 Rust 侧统一处理**（读 appbar.flag）。
      ⚠ 这里不要再 invoke("appbar_set")：会和 Rust 的启动恢复重复调用，
