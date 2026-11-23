@@ -287,43 +287,237 @@ fn empty_capacity_panel() -> String {
     "<div class=\"panel\"><p style=\"color:#a39c8e;font-size:12px;margin:0\">还没有历史数据。每天的完成率与用时会在云端累积后显示。</p></div>".to_string()
 }
 
-/// 用真实数据替换模板里的 CAPACITY 区块
+/// 用真实数据渲染周报。
+///
+/// ⚠ 模板里有 5 个占位区块，**每一个都要替换**。
+/// 以前只换了 {{CAPACITY}}，其余（PERIOD / STATS / BARS / PROJECTS / NOTES）
+/// 全都保留着模板里写死的样例数据 ——
+/// 于是不管哪天打开、真实数据是什么，统计和任务列表永远是那几条旧内容。
 fn render_weekly() -> Result<String, String> {
     let path = find_file("weekly-summary.html")
         .ok_or_else(|| "找不到 weekly-summary.html 模板".to_string())?;
     let html = std::fs::read_to_string(&path).map_err(|e| format!("读取模板失败: {}", e))?;
-    let cap = build_capacity_html(&load_capacity());
+    let raw_cap = load_capacity();
+    let cap = build_capacity_html(&raw_cap);
 
-    /* ⚠ 周期必须**按当天动态算**。
-       模板里 {{PERIOD}} 区块内原本写死了一段日期（2026.11.16 – 11.22），
-       以前 render_weekly 只替换了 {{CAPACITY}}，这个占位符没人管，
-       于是无论哪天打开，周报都显示"上周"的日期。 */
+    /* 周期按当天算 */
     let (mon, sun) = this_week_range();
-    /* 跨月也写清楚：同月写 11.23 – 11.29，跨月写 11.30 – 12.06 */
     let period = format!(
         "{}.{:02}.{:02} – {:02}.{:02}",
         mon.0, mon.1, mon.2, sun.1, sun.2
     );
 
-    let mut out = String::with_capacity(html.len() + cap.len());
-    out.push_str(&html);
-
-    /* ① 周期 */
+    let mut out = html;
+    /* ① 周期 + 标题里的日期（模板里都写死了） */
     out = replace_region(&out, "PERIOD", &period);
-    /* ② 标题里的日期（模板 <title> 里也是写死的） */
     out = replace_title_period(&out, &period);
 
-    /* ③ 执行力区块 */
-    let start = "<!--{{CAPACITY}}-->";
-    let end = "<!--{{/CAPACITY}}-->";
-    if let (Some(a), Some(b)) = (out.find(start), out.find(end)) {
-        let mut o2 = String::with_capacity(out.len() + cap.len());
-        o2.push_str(&out[..a + start.len()]);
-        o2.push_str(&cap);
-        o2.push_str(&out[b..]);
-        return Ok(o2);
-    }
+    /* ② 统计四项 / ③ 按日柱状图 / ④ 分项目任务：都来自真实数据 */
+    let data: Option<serde_json::Value> = serde_json::from_str(&raw_cap).ok();
+    let dref = data.as_ref();
+    out = replace_region(&out, "STATS", &build_stats_html(dref));
+    out = replace_region(&out, "BARS", &build_bars_html(dref));
+    out = replace_region(&out, "PROJECTS", &build_projects_html(dref));
+
+    /* ⑤ 执行力区块 */
+    out = replace_region(&out, "CAPACITY", &cap);
+
+    /* ⑥ 「上次更新」时间：模板里写死了一个旧时间戳（2026-09-06 17:06），
+          从来没变过 —— 用户看到就觉得「周报没更新」。
+          这里换成真实渲染时刻。 */
+    out = replace_span_by_id(&out, "regenTime", &now_stamp());
+
+    /* ⑦ 副标题：模板里写死了一句旧文案（「第三章推导收尾…」）。
+          有 AI 总结就用总结的首句；没有就按本周数据自动生成一句。 */
+    let headline = build_headline(dref);
+    out = replace_region(&out, "HEADLINE", &headline);
+
     Ok(out)
+}
+
+/// 副标题：优先用 AI 总结里的 headline，否则按数据生成
+fn build_headline(data: Option<&serde_json::Value>) -> String {
+    /* AI 总结写在模板 NOTES 区块的 footnote 里，这里读不到；
+       直接用数据生成一句更可靠。 */
+    let pomos = jnum(data, &["summary", "pomos"]) as i64;
+    let mins  = jnum(data, &["summary", "mins"]) as i64;
+    let tasks = jnum(data, &["summary", "taskCount"]) as i64;
+    let projs = jnum(data, &["summary", "projectCount"]) as i64;
+    if pomos == 0 && mins == 0 {
+        return "本周还没有计时记录，打开侧边栏给步骤点 🍅 开始累计。".to_string();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if projs > 0 { parts.push(format!("{} 个项目", projs)); }
+    if tasks > 0 { parts.push(format!("{} 项任务", tasks)); }
+    let scope = if parts.is_empty() { "若干任务".to_string() } else { parts.join(" / ") };
+    format!(
+        "本周在 {} 上投入 {} 个番茄、共 {} 分钟。",
+        scope,
+        pomos,
+        mins
+    )
+}
+
+/// 把 `<b id="xxx">旧内容</b>` 里的内容换成 value
+fn replace_span_by_id(html: &str, id: &str, value: &str) -> String {
+    let open = format!("id=\"{}\"", id);
+    let Some(i) = html.find(&open) else { return html.to_string() };
+    /* 从这个位置往后找第一个 '>'，再找 '</b>' */
+    let Some(gt_rel) = html[i..].find('>') else { return html.to_string() };
+    let gt = i + gt_rel + 1;
+    let Some(close_rel) = html[gt..].find("</b>") else { return html.to_string() };
+    let close = gt + close_rel;
+    let mut o = String::with_capacity(html.len() + value.len());
+    o.push_str(&html[..gt]);
+    o.push_str(value);
+    o.push_str(&html[close..]);
+    o
+}
+
+/// 取数字（缺字段当 0）
+fn jnum(v: Option<&serde_json::Value>, path: &[&str]) -> f64 {
+    let mut cur = match v { Some(x) => x, None => return 0.0 };
+    for k in path {
+        cur = match cur.get(*k) { Some(x) => x, None => return 0.0 };
+    }
+    cur.as_f64().unwrap_or(0.0)
+}
+
+/// ① 统计四项：专注番茄 / 专注时长 / 推进任务 / 工作项目
+fn build_stats_html(data: Option<&serde_json::Value>) -> String {
+    let pomos = jnum(data, &["summary", "pomos"]) as i64;
+    let mins  = jnum(data, &["summary", "mins"]) as i64;
+    let tasks = jnum(data, &["summary", "taskCount"]) as i64;
+    let projs = jnum(data, &["summary", "projectCount"]) as i64;
+    let hours = (mins as f64 / 60.0 * 10.0).round() / 10.0;
+
+    format!(
+        r#"<div class="stat"><p class="lbl">专注番茄</p><p class="val">{pomos}<small>个</small></p><p class="cap">本周记录的工作时段</p></div>
+    <div class="stat"><p class="lbl">专注时长</p><p class="val">{mins}<small>min</small></p><p class="cap">≈ {hours} 小时有效投入</p></div>
+    <div class="stat"><p class="lbl">推进任务</p><p class="val">{tasks}<small>项</small></p><p class="cap">本周投入执行的任务项</p></div>
+    <div class="stat"><p class="lbl">工作项目</p><p class="val">{projs}<small>个</small></p><p class="cap">本周涉及的课题</p></div>"#,
+        pomos = pomos, mins = mins, hours = hours, tasks = tasks, projs = projs
+    )
+}
+
+/// ② 按日柱状图：周一到周日
+fn build_bars_html(data: Option<&serde_json::Value>) -> String {
+    let by_day = data.and_then(|d| d.get("byDay"));
+    /* 用本周的 7 个日期做骨架，没有记录的补 0 柱 */
+    let (mon, _sun) = this_week_range();
+    let mut vals: Vec<(String, f64)> = Vec::new();
+    let mut maxv = 0.0f64;
+    for i in 0..7 {
+        let dd = civil_from_days(monday_days() + i);
+        let key = format!("{:04}-{:02}-{:02}", dd.0, dd.1, dd.2);
+        let v = by_day.and_then(|b| b.get(&key)).and_then(|x| x.as_f64()).unwrap_or(0.0);
+        if v > maxv { maxv = v; }
+        vals.push((key, v));
+    }
+    let _ = mon;
+
+    if maxv <= 0.0 {
+        return "<div class=\"bars\"><p style=\"color:#a39c8e;font-size:12px;margin:0\">本周还没有计时记录。在侧边栏给步骤点 🍅 计时后，这里会有柱状图。</p></div>".to_string();
+    }
+
+    let mut cols = String::new();
+    for (key, v) in &vals {
+        let short = if key.len() >= 10 { &key[5..10] } else { key.as_str() };
+        if *v <= 0.0 {
+            cols.push_str(&format!(
+                "<div class=\"bar-col\"><div class=\"bar zero\"></div><div class=\"bar-lbl\">{}</div></div>",
+                short
+            ));
+        } else {
+            let h = (v / maxv * 100.0).round().max(4.0);
+            cols.push_str(&format!(
+                "<div class=\"bar-col\"><div class=\"bar\" style=\"height:{}%\"><span class=\"v\">{}</span></div><div class=\"bar-lbl\">{}</div></div>",
+                h, *v as i64, short
+            ));
+        }
+    }
+    let total: f64 = vals.iter().map(|(_, v)| *v).sum();
+    let peak = vals.iter().max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    let peak_txt = match peak {
+        Some((k, v)) if *v > 0.0 => format!(
+            "；峰值 {}（{} min）",
+            if k.len() >= 10 { &k[5..10] } else { k.as_str() },
+            *v as i64
+        ),
+        _ => String::new(),
+    };
+
+    format!(
+        "<div class=\"bars\">{}</div>\n    <p class=\"chart-caption\">本周专注记录合计 {} min{}。柱高对应当天实际专注分钟，供日分布速览。</p>",
+        cols, total as i64, peak_txt
+    )
+}
+
+/// ③ 分项目任务
+fn build_projects_html(data: Option<&serde_json::Value>) -> String {
+    let projects = match data.and_then(|d| d.get("projects")).and_then(|x| x.as_array()) {
+        Some(a) if !a.is_empty() => a,
+        _ => {
+            return "<p style=\"color:#a39c8e;font-size:12px\">本周还没有记录。在侧边栏给步骤开番茄钟，这里会按项目汇总。</p>".to_string();
+        }
+    };
+
+    let mut out = String::new();
+    for p in projects {
+        let pname = p.get("name").and_then(|x| x.as_str()).unwrap_or("未归类");
+        let pmins = jnum(Some(p), &["mins"]) as i64;
+        let ppom = jnum(Some(p), &["pomos"]) as i64;
+        out.push_str(&format!(
+            "<div class=\"project\"><div class=\"proj-head\"><span class=\"nm\">{}</span><span class=\"total\">{} 番茄 · {} min</span></div>",
+            html_escape(pname), ppom, pmins
+        ));
+        if let Some(tasks) = p.get("tasks").and_then(|x| x.as_array()) {
+            for t in tasks {
+                let tname = t.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                let tmins = jnum(Some(t), &["mins"]) as i64;
+                let tpom = jnum(Some(t), &["pomos"]) as i64;
+                out.push_str(&format!(
+                    "<div class=\"task\"><div class=\"t\"><span class=\"name\">{}</span><span class=\"badge\">本周 {} min</span></div><p class=\"schedule\">{} 个番茄 · {} min</p><ul>",
+                    html_escape(tname), tmins, tpom, tmins
+                ));
+                if let Some(subs) = t.get("subs").and_then(|x| x.as_array()) {
+                    for s in subs {
+                        let day = s.get("day").and_then(|x| x.as_str()).unwrap_or("");
+                        let short = if day.len() >= 10 { &day[5..10] } else { day };
+                        let txt = s.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                        let mn = jnum(Some(s), &["min"]) as i64;
+                        out.push_str(&format!(
+                            "<li><span class=\"day\">{}</span><span>{}</span><span class=\"pomo\">{}min</span></li>",
+                            short, html_escape(txt), mn
+                        ));
+                    }
+                }
+                out.push_str("</ul></div>");
+            }
+        }
+        out.push_str("</div>");
+    }
+    out
+}
+
+/// 本周周一对应的「1970 起的天数」
+fn monday_days() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let local = secs + 8 * 3600;
+    let today = local / 86400;
+    today - (today + 3).rem_euclid(7)
+}
+
+/// HTML 转义（任务名可能含 < > &）
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// 替换 `<!--{{NAME}}--> 旧内容 <!--{{/NAME}}-->` 之间那段。

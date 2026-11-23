@@ -2234,12 +2234,108 @@
     var cap = { days: days, lastDays: lastDays, pts: pts, avgRate: avgRate, at: Date.now() };
     try { localStorage.setItem(CAP_KEY, JSON.stringify(cap)); } catch(e){}
 
+    /* ⚠ 把本周数据推给 3918（周报服务）。
+       以前这里只写 localStorage，从不发给 3918 ——
+       于是周报页永远读到几个月前的旧缓存，
+       统计 / 柱状图 / 项目任务全是模板里写死的样例。
+       这里把周报需要的明细一并带上（番茄数、分钟、项目、步骤）。 */
+    try { pushCapacityToWeekly(snap, days, mon, pts, avgRate); } catch(eP){}
+
     renderCapacity(cap);
     /* 上下两块要一起刷：上半「今日执行力」（含建议）和下半「本周趋势」
        都是从同一份快照算的，只刷一块会出现「数字变了、建议没变」。
        以前这里漏了 renderWeek，导致勾选后建议文案停在旧值。 */
     try { renderWeek(); } catch(eW){}
     return Promise.resolve(cap);
+  }
+
+  /* 把本周数据整理成周报需要的形状并发给 3918。
+     周报页要展示：统计四项、按日柱状图、分项目任务、番茄明细。
+     这些都得从本地快照现算 —— Rust 侧只负责渲染，不碰业务口径，
+     免得两边算法不一致。 */
+  function pushCapacityToWeekly(snap, days, mon, pts, avgRate){
+    var from = capYmd(mon), to = capYmd(capAddDays(mon, 6));
+    var items = (snap && snap.items) || [];
+
+    /* ---- ① 番茄明细：按日、按项目 ---- */
+    var pomoCount = 0, totalMin = 0;
+    var byProject = {};          /* 项目名 -> { mins, pomos, tasks: { 任务名 -> {...} } } */
+    var byDay = {};              /* 日期 -> 分钟数 */
+
+    items.forEach(function(it){
+      if (!it) return;
+      var proj = String(it.project || "未归类").trim() || "未归类";
+      var tname = String(it.name || "").trim() || "(未命名任务)";
+      var subs = it.subs || [];
+
+      (it.logs || []).forEach(function(l){
+        var day = String((l && l.start) || "").slice(0, 10);
+        /* 只统计本周的 */
+        if (!day || day < from || day > to) return;
+        var mins = Number(l.min) || 0;
+        if (mins <= 0) return;
+        pomoCount++;
+        totalMin += mins;
+        byDay[day] = (byDay[day] || 0) + mins;
+        var p = byProject[proj] || (byProject[proj] = { mins: 0, pomos: 0, tasks: {} });
+        p.mins += mins;
+        p.pomos++;
+        var t = p.tasks[tname] || (p.tasks[tname] = { mins: 0, pomos: 0, subs: [] });
+        t.mins += mins;
+        t.pomos++;
+        var si = (typeof l.si === "number") ? l.si : -1;
+        var subText = (si >= 0 && subs[si] && subs[si].text) ? String(subs[si].text) : "（未归属步骤）";
+        t.subs.push({ day: day, text: subText, min: mins });
+      });
+    });
+
+    /* ---- ② 分项目任务（按项目汇总，分钟内排序） ---- */
+    var projects = Object.keys(byProject).map(function(name){
+      var p = byProject[name];
+      var tasks = Object.keys(p.tasks).map(function(tn){
+        var t = p.tasks[tn];
+        return {
+          name: tn,
+          mins: t.mins,
+          pomos: t.pomos,
+          subs: t.subs.sort(function(a, b){ return a.day < b.day ? -1 : (a.day > b.day ? 1 : 0); })
+        };
+      }).sort(function(a, b){ return b.mins - a.mins; });
+      return { name: name, mins: p.mins, pomos: p.pomos, tasks: tasks };
+    }).sort(function(a, b){ return b.mins - a.mins; });
+
+    var payload = {
+      /* 每日汇总（周报④区块用） */
+      days: days.map(function(d){
+        return { date: d.date, total: d.subsAll, done: d.subsDone,
+                 mins: d.mins, score: Math.round(d.rate || 0) };
+      }),
+      lastDays: [],
+      avgMins: days.length ? Math.round(totalMin / 7) : 0,
+      avgTasks: 0,
+      avgScore: pts,
+      at: Date.now(),
+
+      /* 周报 ①②③ 区块所需的明细 */
+      week: { from: from, to: to },
+      summary: {
+        pomos: pomoCount,
+        mins: totalMin,
+        taskCount: projects.reduce(function(n, p){ return n + p.tasks.length; }, 0),
+        projectCount: projects.length,
+        avgRate: avgRate
+      },
+      byDay: byDay,
+      projects: projects
+    };
+
+    return fetch("http://127.0.0.1:3918/capacity", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    }).then(function(r){ return r.json(); }).catch(function(e){
+      try { console.warn("[sidebar] 推送周报数据失败", e); } catch(_e){}
+    });
   }
 
   function renderCapacity(cap){
