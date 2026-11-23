@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.8.1 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.8.2 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -1512,7 +1512,7 @@ html, body { margin: 0; padding: 0; }
             </div>
             <div style="height:8px"></div>
             <div class="lg-field">
-              <label>API 令牌（思源设置 → 关于 → API 令牌）</label>
+              <label>API 令牌</label>
               <input id="apiToken" class="dshell-input lg-secret" type="password" placeholder="粘贴你的令牌" />
             </div>
             <div style="height:8px"></div>
@@ -1528,7 +1528,7 @@ html, body { margin: 0; padding: 0; }
           <div class="dshell-card">
             <h2 class="dshell-sub" style="margin:0 0 4px">AI 待办引擎</h2>
             <div class="lg-field">
-              <label>接口地址（OpenAI 兼容 /chat/completions）</label>
+              <label>接口地址</label>
               <input id="aiBase" class="dshell-input" placeholder="https://api.example.com/v1/chat/completions" />
             </div>
             <div style="height:8px"></div>
@@ -1538,8 +1538,13 @@ html, body { margin: 0; padding: 0; }
             </div>
             <div style="height:8px"></div>
             <div class="lg-field">
-              <label>API Key（可选，仅存 localStorage）</label>
+              <label>API Key（可选）</label>
               <input id="aiKey" class="dshell-input lg-secret" type="password" placeholder="你的 AI API Key" />
+            </div>
+            <div style="height:12px"></div>
+            <div class="lg-actions">
+              <button id="aiTest" class="dshell-btn dshell-btnGhost">测试连接</button>
+              <span id="aiResult" class="lg-hint">填写后自动保存</span>
             </div>
           </div>
 
@@ -1593,7 +1598,6 @@ html, body { margin: 0; padding: 0; }
                 <input id="cloudNb" class="dshell-input" placeholder="每日待办" style="flex:0 0 130px" />
                 <input id="cloudRoot" class="dshell-input" placeholder="留空 = 根目录" style="flex:1 1 auto" />
               </div>
-              <span class="lg-hint">推送和拉取都用这个路径；留空 = 推到「每日待办」根目录（老版本行为）</span>
             </div>
             <div style="height:10px"></div>
 
@@ -1720,7 +1724,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.1</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.2</span>
   </div>
 </div>
 
@@ -8941,6 +8945,95 @@ async function gradeAI(){
   })();
 
   /* ---- 设置项全部改为"变动即保存"，不再有保存按钮 ---- */
+
+  /* ===== AI 待办引擎：测试连接 =====
+     发一条最小的 chat 请求，只看能不能通。
+     常见失败原因都翻译成人话，不然用户只能看到一个 HTTP 4xx。 */
+  (function(){
+    var btn = document.getElementById("aiTest");
+    var out = document.getElementById("aiResult");
+    if (!btn || !out) return;
+
+    var lastOkAt = 0;
+    function say(msg, color){
+      out.textContent = msg;
+      out.style.color = color || "";
+    }
+
+    btn.addEventListener("click", function(ev){
+      ev.preventDefault();
+      var c = (window.__CFG && window.__CFG.get()) || {};
+      /* 优先用输入框里的值。
+         ⚠ 不能用「框里空就退回已存的值」——
+         用户特意清空 Key 就是想测「没填会怎样」，
+         回退到旧值会误报「连接成功」（实测踩过）。 */
+      function boxVal(id, fallback){
+        var el = document.getElementById(id);
+        return el ? String(el.value || "").trim() : String(fallback || "").trim();
+      }
+      var base  = boxVal("aiBase",  c.aiBase);
+      var model = boxVal("aiModel", c.aiModel);
+      var key   = boxVal("aiKey",   c.aiKey);
+
+      if (!base) { say("先填接口地址", "#b4453a"); return; }
+      if (!/^https?:\/\//i.test(base)) { say("地址要以 http:// 或 https:// 开头", "#b4453a"); return; }
+      if (!model) { say("先填模型名", "#b4453a"); return; }
+      if (!key) { say("先填 API Key", "#b4453a"); return; }
+      if (key === model) { say("API Key 栏填的是模型名，请填真实密钥", "#b4453a"); return; }
+
+      btn.disabled = true;
+      say("测试中…");
+      var t0 = Date.now();
+      var abort = null;
+      try { abort = new AbortController(); } catch(e){}
+
+      var timer = setTimeout(function(){
+        if (abort) { try { abort.abort(); } catch(e){} }
+      }, 25000);
+
+      fetch(base, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + key },
+        body: JSON.stringify({
+          model: model,
+          messages: [{ role: "user", content: "ping" }],
+          max_tokens: 1
+        }),
+        signal: abort ? abort.signal : undefined
+      }).then(function(r){
+        clearTimeout(timer);
+        var ms = Date.now() - t0;
+        if (r.ok) {
+          lastOkAt = Date.now();
+          say("✓ 连接成功（" + ms + " ms）· 模型 " + model, "#2f7a4f");
+          return null;
+        }
+        /* 把 HTTP 状态翻译成能指导操作的话 */
+        return r.text().then(function(txt){
+          var extra = "";
+          try {
+            var j = JSON.parse(txt);
+            extra = (j && j.error && (j.error.message || j.error)) || "";
+            if (typeof extra !== "string") extra = "";
+          } catch(e) { extra = String(txt || "").slice(0, 120); }
+          var tip = "";
+          if (r.status === 401 || r.status === 403) tip = "API Key 无效或没有权限";
+          else if (r.status === 404) tip = "接口地址不对（要填到 /chat/completions）";
+          else if (r.status === 429) tip = "请求太频繁，稍后再试";
+          else if (r.status >= 500) tip = "对方服务出错";
+          else tip = "HTTP " + r.status;
+          say("✕ " + tip + (extra ? "：" + extra : ""), "#b4453a");
+        });
+      }).catch(function(e){
+        clearTimeout(timer);
+        var m = String((e && e.message) || e);
+        if (/abort/i.test(m)) say("✕ 超时（25 秒没有响应）", "#b4453a");
+        else say("✕ 连不上：" + m + "（检查地址、网络、是否允许跨域）", "#b4453a");
+      }).then(function(){
+        btn.disabled = false;
+      });
+    });
+  })();
 
   /* 1) 占住屏幕边缘：勾选就生效并落盘 */
   function applyAppbar(){
