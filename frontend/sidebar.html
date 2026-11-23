@@ -5395,7 +5395,12 @@
     var cloudCfgObj = {
       base: rc.base, token: rc.token,
       cleanup: true,                                    /* 无论全量还是部分，推完都清标记 */
-      nbName: REMOTE_NB_NAME, rootPath: "",             /* 云端仍是「每日待办」根目录 */
+      /* ⚠ 以前这里写死成 REMOTE_NB_NAME + rootPath:""，
+         于是在设置里改了云端目录也没用 —— 推送永远写回「每日待办」根目录。
+         现在用云端自己的配置（cloudNb / cloudRoot），
+         和「拉取」读的是同一份，两端路径天然一致。 */
+      nbName: rc.nbName || REMOTE_NB_NAME,
+      rootPath: rc.rootPath || "",
       onlyProjects: only
     };
 

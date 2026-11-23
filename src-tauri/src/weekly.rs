@@ -372,6 +372,15 @@ fn handle(mut stream: TcpStream) {
                 if token.is_empty() {
                     token = cfg().lock().map(|g| g.token.clone()).unwrap_or_default();
                 }
+                /* 周报汇总的文档根路径（连上思源后可改）。
+                   空串表示「用默认」，不要把它覆盖成空。 */
+                let mut root = v.get("root").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                if root.is_empty() {
+                    root = cfg().lock().map(|g| g.root.clone()).unwrap_or_default();
+                }
+                if root.is_empty() {
+                    root = "/日常记录/待办".to_string();
+                }
                 if !api.starts_with("http://") && !api.starts_with("https://") {
                     send_json(&mut stream, 400, "{\"ok\":false,\"error\":\"api 必须以 http:// 或 https:// 开头\"}");
                     return;
@@ -382,19 +391,21 @@ fn handle(mut stream: TcpStream) {
                     let _ = std::fs::create_dir_all(d);
                 }
                 let txt = format!(
-                    "{{\n  \"api\": \"{}\",\n  \"token\": \"{}\"\n}}\n",
+                    "{{\n  \"api\": \"{}\",\n  \"token\": \"{}\",\n  \"root\": \"{}\"\n}}\n",
                     json_escape(&api),
-                    json_escape(&token)
+                    json_escape(&token),
+                    json_escape(&root)
                 );
                 match std::fs::write(&path, txt) {
                     Ok(_) => {
                         if let Ok(mut g) = cfg().lock() {
                             g.api = api.clone();
                             g.token = token.clone();
+                            g.root = root.clone();
                         }
                         send_json(&mut stream, 200,
-                            &format!("{{\"ok\":true,\"api\":\"{}\",\"hasToken\":{}}}",
-                                     json_escape(&api), !token.is_empty()));
+                            &format!("{{\"ok\":true,\"api\":\"{}\",\"hasToken\":{},\"root\":\"{}\"}}",
+                                     json_escape(&api), !token.is_empty(), json_escape(&root)));
                     }
                     Err(e) => send_json(&mut stream, 500,
                         &format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e.to_string()))),
