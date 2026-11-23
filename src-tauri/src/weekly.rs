@@ -183,6 +183,40 @@ fn load_capacity() -> String {
     String::new()
 }
 
+/// 当前时间戳 `YYYY-MM-DD HH:MM`（用于 /regen 回执）
+fn now_stamp() -> String {
+    /* 不引第三方时间库：直接用系统时间算本地日期 */
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    /* 东八区 */
+    let local = secs + 8 * 3600;
+    let days = local / 86400;
+    let rem = local % 86400;
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        y, m, d, rem / 3600, (rem % 3600) / 60
+    )
+}
+
+/// 从「1970 起的天数」换算成 (年, 月, 日)。
+/// 用 Howard Hinnant 的经典算法，避免为了一行日期引入 chrono。
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as i64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
 fn json_escape(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);
     for ch in s.chars() {
@@ -336,6 +370,34 @@ fn handle(mut stream: TcpStream) {
             Ok(html) => send(&mut stream, 200, "text/html; charset=utf-8", &html),
             Err(e) => send(&mut stream, 500, "text/plain; charset=utf-8", &e),
         },
+        /* 重新生成：重新读一遍数据（思源 + 执行力缓存）并渲染一次。
+           ⚠ 这一步**不需要**无头浏览器 —— 只是重新渲染 HTML。
+           之前没实现，前端点「重新生成」直接 404 not found。 */
+        ("POST", "/regen") => {
+            /* 先把思源连接配置重读一次（用户可能刚在设置里改过地址） */
+            load_config();
+            match render_weekly() {
+                Ok(html) => {
+                    let at = now_stamp();
+                    let body = format!(
+                        "{{\"ok\":true,\"at\":\"{}\",\"bytes\":{}}}",
+                        json_escape(&at),
+                        html.len()
+                    );
+                    send_json(&mut stream, 200, &body);
+                }
+                Err(e) => {
+                    let body = format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e));
+                    send_json(&mut stream, 500, &body);
+                }
+            }
+        }
+        /* 导出 PDF / PNG：需要 Edge/Chrome 无头截图，发布版里不带。
+           这里给出明确原因，别让前端显示一个看不懂的 404。 */
+        ("POST", "/pdf") | ("POST", "/png") => {
+            let body = "{\"ok\":false,\"error\":\"导出图片/PDF 需要 Edge 或 Chrome，当前版本未内置。请用浏览器打开周报后 Ctrl+P 另存为 PDF。\"}";
+            send_json(&mut stream, 501, body);
+        }
         ("GET", "/capacity") => {
             let raw = load_capacity();
             let body = if raw.trim().is_empty() { "{}".to_string() } else { raw };

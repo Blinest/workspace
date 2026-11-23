@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.8.2 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.8.3 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -1581,22 +1581,38 @@ html, body { margin: 0; padding: 0; }
             </div>
             <div style="height:8px"></div>
 
-            <!-- 本地思源推送目录（从「思源笔记连接」挪过来的） -->
+            <!-- 本地思源推送目录：改成下拉选择，不用手打 -->
             <div class="lg-field">
-              <label>本地思源推送目录（笔记本 / 路径）</label>
+              <label>本地思源推送目录</label>
               <div style="display:flex;gap:8px">
-                <input id="pushNb" class="dshell-input" placeholder="个人" style="flex:0 0 130px" />
-                <input id="pushRoot" class="dshell-input" placeholder="/日常记录/待办" style="flex:1 1 auto" />
+                <select id="pushNbSel" class="dshell-input" style="flex:0 0 130px">
+                  <option value="">（点右侧加载）</option>
+                </select>
+                <select id="pushRootSel" class="dshell-input" style="flex:1 1 auto">
+                  <option value="">（先选笔记本）</option>
+                </select>
+              </div>
+              <div style="display:flex;gap:8px;margin-top:6px;align-items:center">
+                <button id="pushLoad" class="dshell-btn dshell-btnGhost" style="font-size:12px;padding:2px 10px">加载目录</button>
+                <span id="pushPathHint" class="lg-hint"></span>
               </div>
             </div>
             <div style="height:8px"></div>
 
-            <!-- 云端推送目录：和上面一项对称，推送与拉取都走这里 -->
+            <!-- 云端推送目录：同样用下拉 -->
             <div class="lg-field">
-              <label>云端推送目录（笔记本 / 路径）</label>
+              <label>云端推送目录</label>
               <div style="display:flex;gap:8px">
-                <input id="cloudNb" class="dshell-input" placeholder="每日待办" style="flex:0 0 130px" />
-                <input id="cloudRoot" class="dshell-input" placeholder="留空 = 根目录" style="flex:1 1 auto" />
+                <select id="cloudNbSel" class="dshell-input" style="flex:0 0 130px">
+                  <option value="">（点右侧加载）</option>
+                </select>
+                <select id="cloudRootSel" class="dshell-input" style="flex:1 1 auto">
+                  <option value="">（先选笔记本）</option>
+                </select>
+              </div>
+              <div style="display:flex;gap:8px;margin-top:6px;align-items:center">
+                <button id="cloudLoad" class="dshell-btn dshell-btnGhost" style="font-size:12px;padding:2px 10px">加载目录</button>
+                <span id="cloudPathHint" class="lg-hint"></span>
               </div>
             </div>
             <div style="height:10px"></div>
@@ -1724,7 +1740,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.2</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.3</span>
   </div>
 </div>
 
@@ -7616,8 +7632,15 @@ async function gradeAI(){
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ at: new Date().toISOString() })
-    }).then(function(r){ return r.json().catch(function(){ return {}; }); })
-      .then(function(j){
+    }).then(function(r){
+      /* 501 = 该功能本版不提供（导出 PDF/PNG 需要无头浏览器）。
+         直接把服务端给的说明显示出来，别显示成"失败"。 */
+      return r.json().catch(function(){ return {}; }).then(function(j){
+        return { j: j, status: r.status };
+      });
+    })
+      .then(function(res){
+        var j = res.j, status = res.status;
         b.disabled = false;
         b.textContent = old;
         if (j && j.ok) {
@@ -7629,6 +7652,9 @@ async function gradeAI(){
             var kb = Math.round((j.size || 0) / 1024);
             wkStatus("已导出 → " + p2 + (kb ? "（" + kb + " KB）" : ""), "ok");
           }
+        } else if (status === 501) {
+          /* 提示类，不算错误，用中性色 */
+          wkStatus((j && j.error) || "该功能本版未提供", "");
         } else {
           wkStatus("失败：" + ((j && j.error) || "未知错误，请确认 3918 服务已启动"), "err");
         }
@@ -8719,13 +8745,138 @@ async function gradeAI(){
     var selLocal = document.getElementById("syncLocalEvery");
     var selCloud = document.getElementById("syncCloudEvery");
     var selMode  = document.getElementById("syncMode");
-    var pushNbEl = document.getElementById("pushNb");
-    var pushRootEl = document.getElementById("pushRoot");
-    var cloudNbEl = document.getElementById("cloudNb");
-    var cloudRootEl = document.getElementById("cloudRoot");
+    var pushNbEl = document.getElementById("pushNbSel");
+    var pushRootEl = document.getElementById("pushRootSel");
+    var cloudNbEl = document.getElementById("cloudNbSel");
+    var cloudRootEl = document.getElementById("cloudRootSel");
+    var pushLoadBtn = document.getElementById("pushLoad");
+    var cloudLoadBtn = document.getElementById("cloudLoad");
+    var pushHintEl = document.getElementById("pushPathHint");
+    var cloudHintEl = document.getElementById("cloudPathHint");
     var stateEl  = document.getElementById("syncState");
     var resEl    = document.getElementById("syncResult");
     if (!chkPush) return;
+
+    /* ===== 目录选择器 =====
+       直接调思源 API 列出「笔记本 → 该笔记本下的路径」，让用户点选。
+       ⚠ 不用手打：路径要精确匹配（多一个斜杠、拼错一个字就整目录读不到），
+       而且普通用户记不住自己的目录结构。 */
+    function syApi(base, token, path, payload){
+      return fetch(String(base).replace(/\/+$/, "") + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Token " + token },
+        body: JSON.stringify(payload || {})
+      }).then(function(r){
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      }).then(function(j){
+        if (j && j.code !== 0) throw new Error(j.msg || ("code " + j.code));
+        return j.data;
+      });
+    }
+
+    /* 把 <select> 填成给定的选项 */
+    function fillOptions(sel, opts, current){
+      if (!sel) return;
+      sel.innerHTML = "";
+      opts.forEach(function(o){
+        var op = document.createElement("option");
+        op.value = o.value;
+        op.textContent = o.label;
+        sel.appendChild(op);
+      });
+      if (current != null && opts.some(function(o){ return o.value === current; })) {
+        sel.value = current;
+      }
+    }
+
+    /* 读路径列表：该笔记本下所有文档的 hpath 的各级父目录 */
+    function listPaths(base, token, nbName){
+      return syApi(base, token, "/api/notebook/lsNotebooks", {}).then(function(d){
+        var nbs = (d && d.notebooks) || [];
+        var nb = nbs.filter(function(x){ return (x.name || "").trim() === nbName; })[0];
+        if (!nb) throw new Error("找不到笔记本「" + nbName + "」");
+        return syApi(base, token, "/api/query/sql", {
+          stmt: "SELECT hpath FROM blocks WHERE type='d' AND box='" + nb.id + "'"
+        }).then(function(rows){
+          var set = { "/": 1 };
+          (rows || []).forEach(function(r){
+            var hp = String(r.hpath || "");
+            if (!hp) return;
+            /* 把 /a/b/c 拆成 /a、/a/b、/a/b/c 全部收进来 */
+            var parts = hp.split("/").filter(Boolean);
+            var acc = "";
+            parts.forEach(function(p){ acc += "/" + p; set[acc] = 1; });
+          });
+          return Object.keys(set).sort();
+        });
+      });
+    }
+
+    function listNotebooks(base, token){
+      return syApi(base, token, "/api/notebook/lsNotebooks", {}).then(function(d){
+        return ((d && d.notebooks) || []).map(function(x){ return (x.name || "").trim(); })
+          .filter(Boolean).sort();
+      });
+    }
+
+    /* 加载一侧（本地 / 云端）的笔记本+路径 */
+    function loadSide(kind){
+      var c = (window.__CFG && window.__CFG.get()) || {};
+      var isLocal = (kind === "local");
+      var base  = isLocal ? (c.base || "http://127.0.0.1:6806") : (c.wsBase || "");
+      var token = isLocal ? (c.token || "") : (c.wsToken || "");
+      var hint  = isLocal ? pushHintEl : cloudHintEl;
+      var nbSel = isLocal ? pushNbEl : cloudNbEl;
+      var rootSel = isLocal ? pushRootEl : cloudRootEl;
+      var curNb = isLocal ? (c.pushNb || "") : (c.cloudNb || "");
+      var curRoot = isLocal ? (c.pushRoot || "") : (c.cloudRoot || "");
+
+      if (!base || !token) {
+        if (hint) hint.textContent = isLocal ? "先在上面填思源地址和令牌" : "先在上面填云端地址和令牌";
+        return Promise.resolve();
+      }
+      if (hint) hint.textContent = "加载中…";
+      return listNotebooks(base, token).then(function(nbs){
+        if (!nbs.length) throw new Error("没有读到任何笔记本");
+        var opts = nbs.map(function(n){ return { value: n, label: n }; });
+        /* 当前值不在列表里也要保留，否则用户会以为配置丢了 */
+        if (curNb && nbs.indexOf(curNb) < 0) opts.unshift({ value: curNb, label: curNb + "（当前）" });
+        fillOptions(nbSel, opts, curNb || nbs[0]);
+        var useNb = nbSel.value || nbs[0];
+        return listPaths(base, token, useNb).then(function(paths){
+          var popts = paths.map(function(p){ return { value: p, label: p }; });
+          fillOptions(rootSel, popts, curRoot || "/");
+          if (hint) hint.textContent = "已加载 " + nbs.length + " 个笔记本 / " + paths.length + " 个路径";
+        });
+      }).catch(function(e){
+        if (hint) hint.textContent = "加载失败：" + ((e && e.message) || e);
+      });
+    }
+
+    /* 换了笔记本 → 重新拉该笔记本的路径 */
+    function onNbChange(kind){
+      var c = (window.__CFG && window.__CFG.get()) || {};
+      var isLocal = (kind === "local");
+      var base  = isLocal ? (c.base || "http://127.0.0.1:6806") : (c.wsBase || "");
+      var token = isLocal ? (c.token || "") : (c.wsToken || "");
+      var nbSel = isLocal ? pushNbEl : cloudNbEl;
+      var rootSel = isLocal ? pushRootEl : cloudRootEl;
+      var hint = isLocal ? pushHintEl : cloudHintEl;
+      if (!base || !token || !nbSel.value) return Promise.resolve();
+      if (hint) hint.textContent = "读取路径…";
+      return listPaths(base, token, nbSel.value).then(function(paths){
+        fillOptions(rootSel, paths.map(function(p){ return { value: p, label: p }; }), "/");
+        if (hint) hint.textContent = paths.length + " 个路径";
+      }).catch(function(e){
+        if (hint) hint.textContent = "读取路径失败：" + ((e && e.message) || e);
+      });
+    }
+
+    if (pushLoadBtn) pushLoadBtn.addEventListener("click", function(ev){ ev.preventDefault(); loadSide("local"); });
+    if (cloudLoadBtn) cloudLoadBtn.addEventListener("click", function(ev){ ev.preventDefault(); loadSide("cloud"); });
+    if (pushNbEl) pushNbEl.addEventListener("change", function(){ onNbChange("local").then(save); });
+    if (cloudNbEl) cloudNbEl.addEventListener("change", function(){ onNbChange("cloud").then(save); });
 
     /* 默认：自动、推送开、拉取开、本地 1 分钟、云端 1 小时 */
     function load(){
@@ -8798,21 +8949,17 @@ async function gradeAI(){
       /* 同步和老的 pausePush 保持一致：关掉自动推送 == 暂停推送 */
       try { localStorage.setItem("dsh.worktable.pausePush", (s.autoPush && mode !== "never") ? "0" : "1"); } catch(e){}
       /* 推送目录属于「路径类」配置，落盘到 config.json。
-         本地和云端各一套 —— 推送和拉取都用同一个字段，两端天然一致。 */
+         本地和云端各一套 —— 推送和拉取都用同一个字段，两端天然一致。
+         选择器还没加载时 value 可能是空的，这时不要覆盖已有配置。 */
       if (window.__CFG) {
         var patch = {};
-        if (pushNbEl && pushRootEl) {
-          var nb = (pushNbEl.value || "").trim() || "个人";
-          var root = (pushRootEl.value || "").trim() || "/日常记录/待办";
-          if (root.charAt(0) !== "/") root = "/" + root;
-          patch.pushNb = nb;
-          patch.pushRoot = root;
+        if (pushNbEl && pushNbEl.value) {
+          patch.pushNb = pushNbEl.value.trim();
+          if (pushRootEl && pushRootEl.value) patch.pushRoot = pushRootEl.value.trim();
         }
-        if (cloudNbEl) patch.cloudNb = (cloudNbEl.value || "").trim();
-        if (cloudRootEl) {
-          var croot = (cloudRootEl.value || "").trim();
-          if (croot && croot.charAt(0) !== "/") croot = "/" + croot;
-          patch.cloudRoot = croot;
+        if (cloudNbEl && cloudNbEl.value) {
+          patch.cloudNb = cloudNbEl.value.trim();
+          if (cloudRootEl && cloudRootEl.value) patch.cloudRoot = cloudRootEl.value.trim();
         }
         if (Object.keys(patch).length) window.__CFG.set(patch);
       }
@@ -8822,18 +8969,29 @@ async function gradeAI(){
       setTimeout(function(){ if (resEl.textContent === "已保存") resEl.textContent = ""; }, 1600);
     }
 
-    /* 两套推送目录的输入框，初值从 config.json 来 */
+    /* 两套推送目录的选择器，初值从 config.json 来。
+       ⚠ 只放一个「当前值」占位项，真正可选的内容要点「加载目录」才有 —— 
+       否则每次打开设置都去打一遍思源，慢且没必要。 */
     function fillPushPath(){
       var c = (window.__CFG && window.__CFG.get()) || {};
-      if (pushNbEl) pushNbEl.value = c.pushNb || "个人";
-      if (pushRootEl) pushRootEl.value = c.pushRoot || "/日常记录/待办";
-      if (cloudNbEl) cloudNbEl.value = c.cloudNb || "";
-      if (cloudRootEl) cloudRootEl.value = c.cloudRoot || "";
+      if (pushNbEl) fillOptions(pushNbEl, [{ value: c.pushNb || "个人", label: c.pushNb || "个人" }], c.pushNb || "个人");
+      if (pushRootEl) fillOptions(pushRootEl, [{ value: c.pushRoot || "/日常记录/待办", label: c.pushRoot || "/日常记录/待办" }], c.pushRoot || "/日常记录/待办");
+      if (cloudNbEl) {
+        var cn = c.cloudNb || "每日待办";
+        fillOptions(cloudNbEl, [{ value: cn, label: cn }], cn);
+      }
+      if (cloudRootEl) {
+        var cr = c.cloudRoot || "/";
+        fillOptions(cloudRootEl, [{ value: cr, label: cr }], cr);
+      }
     }
     fillPushPath();
     if (window.__CFG) window.__CFG.ready(fillPushPath);
 
-    [chkPush, chkPull, selLocal, selCloud, selMode, pushNbEl, pushRootEl, cloudNbEl, cloudRootEl].forEach(function(el){
+    /* ⚠ 路径选择器不在这里绑 save：
+       换了笔记本要先异步加载该笔记本的路径，再保存。
+       上面已经单独绑过了，这里再绑会导致先存一个旧路径。 */
+    [chkPush, chkPull, selLocal, selCloud, selMode, pushRootEl, cloudRootEl].forEach(function(el){
       if (el) el.addEventListener("change", save);
     });
 
