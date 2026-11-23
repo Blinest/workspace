@@ -294,16 +294,92 @@ fn render_weekly() -> Result<String, String> {
     let html = std::fs::read_to_string(&path).map_err(|e| format!("读取模板失败: {}", e))?;
     let cap = build_capacity_html(&load_capacity());
 
+    /* ⚠ 周期必须**按当天动态算**。
+       模板里 {{PERIOD}} 区块内原本写死了一段日期（2026.11.16 – 11.22），
+       以前 render_weekly 只替换了 {{CAPACITY}}，这个占位符没人管，
+       于是无论哪天打开，周报都显示"上周"的日期。 */
+    let (mon, sun) = this_week_range();
+    /* 跨月也写清楚：同月写 11.23 – 11.29，跨月写 11.30 – 12.06 */
+    let period = format!(
+        "{}.{:02}.{:02} – {:02}.{:02}",
+        mon.0, mon.1, mon.2, sun.1, sun.2
+    );
+
+    let mut out = String::with_capacity(html.len() + cap.len());
+    out.push_str(&html);
+
+    /* ① 周期 */
+    out = replace_region(&out, "PERIOD", &period);
+    /* ② 标题里的日期（模板 <title> 里也是写死的） */
+    out = replace_title_period(&out, &period);
+
+    /* ③ 执行力区块 */
     let start = "<!--{{CAPACITY}}-->";
     let end = "<!--{{/CAPACITY}}-->";
-    if let (Some(a), Some(b)) = (html.find(start), html.find(end)) {
-        let mut out = String::with_capacity(html.len() + cap.len());
-        out.push_str(&html[..a + start.len()]);
-        out.push_str(&cap);
-        out.push_str(&html[b..]);
-        return Ok(out);
+    if let (Some(a), Some(b)) = (out.find(start), out.find(end)) {
+        let mut o2 = String::with_capacity(out.len() + cap.len());
+        o2.push_str(&out[..a + start.len()]);
+        o2.push_str(&cap);
+        o2.push_str(&out[b..]);
+        return Ok(o2);
     }
-    Ok(html)
+    Ok(out)
+}
+
+/// 替换 `<!--{{NAME}}--> 旧内容 <!--{{/NAME}}-->` 之间那段。
+fn replace_region(html: &str, name: &str, value: &str) -> String {
+    let s = format!("<!--{{{{{}}}}}-->", name);
+    let e = format!("<!--{{{{/{}}}}}-->", name);
+    match (html.find(&s), html.find(&e)) {
+        (Some(a), Some(b)) if b > a => {
+            let mut o = String::with_capacity(html.len() + value.len());
+            o.push_str(&html[..a + s.len()]);
+            o.push('\n');
+            o.push_str(value);
+            o.push('\n');
+            o.push_str(&html[b..]);
+            o
+        }
+        _ => html.to_string(),
+    }
+}
+
+/// `<title>本周工作总结 · 2026.08.31 – 09.06</title>` 里的日期也换掉
+fn replace_title_period(html: &str, period: &str) -> String {
+    let open = "<title>本周工作总结 · ";
+    match html.find(open) {
+        Some(i) => {
+            let rest = &html[i + open.len()..];
+            match rest.find("<") {
+                Some(j) => {
+                    let mut o = String::with_capacity(html.len() + period.len());
+                    o.push_str(&html[..i + open.len()]);
+                    o.push_str(period);
+                    o.push_str(&rest[j..]);
+                    o
+                }
+                None => html.to_string(),
+            }
+        }
+        None => html.to_string(),
+    }
+}
+
+/// 本周的 (周一, 周日)，返回 ((年, 月, 日), (年, 月, 日))
+fn this_week_range() -> ((i64, u32, u32), (i64, u32, u32)) {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    /* 东八区 */
+    let local = secs + 8 * 3600;
+    let today = local / 86400;              /* 1970 起的天数 */
+    /* 1970-01-01 是周四。算今天是本周的第几天（周一=0） */
+    let dow_mon0 = (today + 3).rem_euclid(7);
+    let monday = today - dow_mon0;
+    let sunday = monday + 6;
+    (civil_from_days(monday), civil_from_days(sunday))
 }
 
 fn send(stream: &mut TcpStream, code: u16, ctype: &str, body: &str) {

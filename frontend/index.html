@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.8.3 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.8.4 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -1740,7 +1740,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.3</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.4</span>
   </div>
 </div>
 
@@ -10114,6 +10114,193 @@ document.querySelectorAll(".lg-head").forEach(function(h){
   window.addEventListener("storage", function(ev){
     if (ev.key === KEY) enabled = ev.newValue === "1";
   });
+})();
+
+/* ================= 键盘导航 =================
+   目标：常用操作不碰鼠标就能完成。
+
+     Ctrl+Tab        全局唤起主窗口（在哪个应用里都行，Rust 侧注册热键）
+     Ctrl+Tab（窗内） 在「工作规划 / 知识检索 / 数据库汇总 / 发票管家 / 设置」之间切换
+     Tab             从页签栏进入该页的子区域（卡片 / 列表）
+     ↑ / ↓           在子区域内上下浏览
+     Shift+Tab       退回页签栏
+
+   ⚠ Ctrl+Tab 在窗口内有冲突：系统级热键只有在「主窗口不是前台」时才生效，
+     所以前台时要由页面自己处理。两者用同一个组合，用户不用记两套。
+   =============================================== */
+(function(){
+  "use strict";
+
+  /* ---------- 页签切换 ---------- */
+  function visibleTabs(){
+    return Array.prototype.filter.call(
+      document.querySelectorAll('#tabs .dshell-tab'),
+      function(t){ return !t.hidden && t.offsetParent !== null; }
+    );
+  }
+  function activeTabIndex(tabs){
+    var cur = document.querySelector('#tabs .dshell-tabOn');
+    return Math.max(0, tabs.indexOf(cur));
+  }
+  function gotoPane(id){
+    var tab = document.querySelector('#tabs .dshell-tab[data-pane="' + id + '"]');
+    if (tab && !tab.hidden) tab.click();
+  }
+  function cyclePane(dir){
+    var tabs = visibleTabs();
+    if (!tabs.length) return;
+    var i = activeTabIndex(tabs);
+    var n = tabs.length;
+    var next = tabs[(i + (dir > 0 ? 1 : n - 1)) % n];
+    next.click();
+    try { next.focus(); } catch(e){}
+  }
+
+  /* ---------- 子区域导航 ----------
+     每个页面里「可以上下浏览的块」用这个选择器找。
+     找不到就给个兜底：把可聚焦元素当成一行。 */
+  var ROW_SEL = [
+    '.lg-grp',          /* 工作规划：任务卡 */
+    '.task',            /* 侧边栏风格的任务行 */
+    '.db-card',         /* 数据库卡片 */
+    '.dshell-card',     /* 设置卡片 */
+    '.topicRow',        /* 知识检索主题 */
+    '.inv-row'          /* 发票行 */
+  ].join(',');
+
+  function rowsIn(pane){
+    if (!pane || pane.hidden) return [];
+    var rows = Array.prototype.filter.call(pane.querySelectorAll(ROW_SEL), function(el){
+      return el.offsetParent !== null;      /* 只算可见的 */
+    });
+    return rows;
+  }
+
+  var navIdx = -1;       /* 当前行索引；-1 = 还在页签栏 */
+  var navPane = null;    /* 当前导航所属的页签 id */
+
+  function curPaneId(){
+    var t = document.querySelector('#tabs .dshell-tabOn');
+    return t ? t.getAttribute('data-pane') : null;
+  }
+  function curPane(){
+    var id = curPaneId();
+    return id ? document.getElementById('pane-' + id) : null;
+  }
+
+  /* 给当前行加一个高亮框（用 outline，不改布局） */
+  function markRow(rows, idx){
+    rows.forEach(function(r, i){
+      if (i === idx) {
+        r.style.outline = '2px solid #1B365D';
+        r.style.outlineOffset = '2px';
+        r.style.borderRadius = '8px';
+        try { r.scrollIntoView({ block: 'nearest' }); } catch(e){}
+      } else {
+        r.style.outline = '';
+        r.style.outlineOffset = '';
+      }
+    });
+  }
+  function clearMark(){
+    var p = curPane();
+    if (!p) return;
+    Array.prototype.forEach.call(p.querySelectorAll('*'), function(el){
+      if (el.style && el.style.outline) { el.style.outline = ''; el.style.outlineOffset = ''; }
+    });
+  }
+
+  /* 从页签进入子区域 */
+  function enterRows(){
+    var pane = curPane();
+    var rows = rowsIn(pane);
+    if (!rows.length) return false;
+    navPane = curPaneId();
+    navIdx = 0;
+    markRow(rows, navIdx);
+    return true;
+  }
+  /* 退出子区域，回到页签 */
+  function leaveRows(){
+    var id = navPane;
+    clearMark();
+    navIdx = -1;
+    navPane = null;
+    if (id) gotoPane(id);
+    var tab = document.querySelector('#tabs .dshell-tab[data-pane="' + id + '"]');
+    if (tab) { try { tab.focus(); } catch(e){} }
+  }
+  function moveRow(dir){
+    var pane = curPane();
+    var rows = rowsIn(pane);
+    if (!rows.length) return;
+    navIdx = Math.max(0, Math.min(rows.length - 1, navIdx + dir));
+    markRow(rows, navIdx);
+  }
+
+  /* 页面被切走时清掉高亮，避免残留在别的页上 */
+  document.getElementById('tabs').addEventListener('click', function(){
+    clearMark();
+    navIdx = -1;
+    navPane = null;
+  });
+
+  /* ---------- 键处理 ---------- */
+  function isTyping(el){
+    if (!el) return false;
+    var t = el.tagName;
+    return t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT' || el.isContentEditable;
+  }
+
+  document.addEventListener('keydown', function(ev){
+    /* Ctrl+Tab：切页签（前台时由页面处理；不在前台时由 Rust 热键唤起窗口） */
+    if (ev.ctrlKey && ev.key === 'Tab') {
+      /* 有些环境里 Ctrl+Shift+Tab 也报 key=Tab，按 shift 反向 */
+      ev.preventDefault();
+      ev.stopPropagation();
+      cyclePane(ev.shiftKey ? -1 : 1);
+      return;
+    }
+
+    /* 正在输入框里打字时，不要劫持 Tab / 方向键 */
+    if (isTyping(ev.target)) return;
+
+    /* Tab / Shift+Tab
+       还在页签栏 → Tab 进入子区域（Shift+Tab 不拦，留给浏览器反向走）
+       已在子区域 → Tab 下一行、Shift+Tab 退回页签栏 */
+    if (ev.key === 'Tab' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+      if (navIdx < 0) {
+        if (!ev.shiftKey && enterRows()) { ev.preventDefault(); }
+        return;                       /* 没进去就放行，让浏览器按默认顺序走 */
+      }
+      ev.preventDefault();
+      if (ev.shiftKey) { leaveRows(); return; }
+      moveRow(1);
+      return;
+    }
+
+    /* ↑ / ↓：在子区域内浏览 */
+    if (navIdx >= 0 && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')) {
+      ev.preventDefault();
+      moveRow(ev.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+
+    /* Esc：从子区域退回页签栏 */
+    if (ev.key === 'Escape' && navIdx >= 0) {
+      ev.preventDefault();
+      leaveRows();
+      return;
+    }
+  }, true);
+
+  /* 暴露给设置页展示 / 调试 */
+  window.__kbnav = {
+    cyclePane: cyclePane,
+    enterRows: enterRows,
+    leaveRows: leaveRows,
+    state: function(){ return { pane: navPane, idx: navIdx, tab: curPaneId() }; }
+  };
 })();
 </script>
 </body>

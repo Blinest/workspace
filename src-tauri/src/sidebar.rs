@@ -25,12 +25,16 @@ const MAIN_H: f64 = 820.0;
 /// 侧边栏宽度（逻辑像素）
 const WIDTH: f64 = 400.0;
 const HOTKEY_ID: i32 = 0xB001;
+/// 主窗口唤起热键（Ctrl+Tab）的 id。
+/// ⚠ 和侧边栏热键分开注册：一个线程最多注册若干个，id 互不冲突即可。
+const MAIN_HOTKEY_ID: i32 = 0xB002;
 
 const MOD_ALT: u32 = 0x0001;
 const MOD_CONTROL: u32 = 0x0002;
 const MOD_SHIFT: u32 = 0x0004;
 const MOD_WIN: u32 = 0x0008;
 const VK_SPACE: u32 = 0x20;
+const VK_TAB: u32 = 0x09;
 const WM_HOTKEY: u32 = 0x0312;
 
 #[repr(C)]
@@ -1012,6 +1016,16 @@ pub fn spawn_hotkey_thread(app: AppHandle) {
                 vk = VK_SPACE;
             }
 
+            /* 主窗口唤起键：Ctrl+Tab。
+               ⚠ 这个组合很多程序也用（浏览器切标签页），
+               但它是「全局热键」，只有在主窗口**不是前台**时才会被我们收到；
+               主窗口在前台时由页面自己处理 Ctrl+Tab 切页签。
+               注册失败不影响其它功能，只记一条日志。 */
+            let main_hk_ok = RegisterHotKey(std::ptr::null_mut(), MAIN_HOTKEY_ID, MOD_CONTROL, VK_TAB) != 0;
+            if !main_hk_ok {
+                eprintln!("[sidebar] Ctrl+Tab 已被其它程序占用，主窗口唤起键不可用");
+            }
+
             /* 监视线程：发现配置变了就往热键线程投一条自定消息 */
             let _ = std::thread::Builder::new()
                 .name("sidebar-hotkey-watch".into())
@@ -1057,12 +1071,22 @@ pub fn spawn_hotkey_thread(app: AppHandle) {
                 }
 
                 if msg.message == WM_HOTKEY {
-                    let _ = toggle(&app);
+                    /* 按 id 区分：B001 = 侧边栏显隐，B002 = 唤起主窗口 */
+                    if msg.w_param as i32 == MAIN_HOTKEY_ID {
+                        if let Err(e) = show_main(app.clone()) {
+                            eprintln!("[sidebar] Ctrl+Tab 唤起主窗口失败: {}", e);
+                        }
+                    } else {
+                        let _ = toggle(&app);
+                    }
                 }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
             UnregisterHotKey(std::ptr::null_mut(), HOTKEY_ID);
+            if main_hk_ok {
+                UnregisterHotKey(std::ptr::null_mut(), MAIN_HOTKEY_ID);
+            }
         });
 }
 
