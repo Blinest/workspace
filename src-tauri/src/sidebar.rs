@@ -29,6 +29,9 @@ const HOTKEY_ID: i32 = 0xB001;
 /// ⚠ 和侧边栏热键分开注册：一个线程最多注册若干个，id 互不冲突即可。
 const MAIN_HOTKEY_ID: i32 = 0xB002;
 
+/// 「双击」模式下上一次按下的时间。用来判断两次按键是否算一次双击。
+static LAST_MAIN_HK: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
 const MOD_ALT: u32 = 0x0001;
 const MOD_CONTROL: u32 = 0x0002;
 const MOD_SHIFT: u32 = 0x0004;
@@ -902,6 +905,12 @@ fn hotkey_file(app: &AppHandle) -> Option<std::path::PathBuf> {
     Some(dir.join("hotkey.txt"))
 }
 
+fn main_hotkey_file(app: &AppHandle) -> Option<std::path::PathBuf> {
+    let dir = app.path().app_config_dir().ok()?;
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir.join("main-hotkey.txt"))
+}
+
 /// 从配置读热键，格式：`mods vk`（十进制）。
 /// 读不到或格式不对就返回 None（调用方用默认值）。
 fn load_hotkey(app: &AppHandle) -> Option<(u32, u32)> {
@@ -916,6 +925,24 @@ fn load_hotkey(app: &AppHandle) -> Option<(u32, u32)> {
 
 fn save_hotkey(app: &AppHandle, mods: u32, vk: u32) {
     if let Some(p) = hotkey_file(app) {
+        let _ = std::fs::write(p, format!("{} {}", mods, vk));
+    }
+}
+
+/// 主窗口唤起热键。**没有修饰键**也是合法的（双击空格就是 mods=0, vk=0x20），
+/// 所以这里不能像 load_hotkey 那样把 m==0 当无效。
+fn load_main_hotkey(app: &AppHandle) -> Option<(u32, u32)> {
+    let p = main_hotkey_file(app)?;
+    let t = std::fs::read_to_string(p).ok()?;
+    let mut it = t.split_whitespace();
+    let m = it.next()?.parse::<u32>().ok()?;
+    let v = it.next()?.parse::<u32>().ok()?;
+    if v == 0 { return None; }
+    Some((m, v))
+}
+
+fn save_main_hotkey(app: &AppHandle, mods: u32, vk: u32) {
+    if let Some(p) = main_hotkey_file(app) {
         let _ = std::fs::write(p, format!("{} {}", mods, vk));
     }
 }
@@ -939,6 +966,16 @@ fn hotkey_text(mods: u32, vk: u32) -> String {
     };
     s.push_str(&key);
     s
+}
+
+/// 主窗口唤起键的显示文本。
+/// 没有修饰键时说明是「双击某键」（默认双击空格）。
+fn double_tap_text(mods: u32, vk: u32) -> String {
+    if mods == 0 {
+        format!("双击 {}", hotkey_text(0, vk))
+    } else {
+        hotkey_text(mods, vk)
+    }
 }
 
 /// 监视工作区变化（任务栏显示/隐藏、自动隐藏、分辨率变化等）。
@@ -1016,14 +1053,17 @@ pub fn spawn_hotkey_thread(app: AppHandle) {
                 vk = VK_SPACE;
             }
 
-            /* 主窗口唤起键：Ctrl+Tab。
-               ⚠ 这个组合很多程序也用（浏览器切标签页），
-               但它是「全局热键」，只有在主窗口**不是前台**时才会被我们收到；
-               主窗口在前台时由页面自己处理 Ctrl+Tab 切页签。
+            /* 主窗口唤起键：默认双击空格（mods=0, vk=Space）。
+               ⚠ 这个组合很多程序也用，但它是「全局热键」，
+               只有主窗口**不是前台**时才会被我们收到；
+               主窗口在前台时由页面自己处理。
                注册失败不影响其它功能，只记一条日志。 */
-            let main_hk_ok = RegisterHotKey(std::ptr::null_mut(), MAIN_HOTKEY_ID, MOD_CONTROL, VK_TAB) != 0;
-            if !main_hk_ok {
-                eprintln!("[sidebar] Ctrl+Tab 已被其它程序占用，主窗口唤起键不可用");
+            let (mhk_mods, mhk_vk) = load_main_hotkey(&app).unwrap_or((0, VK_SPACE));
+            let main_hk_ok = RegisterHotKey(std::ptr::null_mut(), MAIN_HOTKEY_ID, mhk_mods, mhk_vk) != 0;
+            if main_hk_ok {
+                eprintln!("[sidebar] 主窗口唤起键 {}", double_tap_text(mhk_mods, mhk_vk));
+            } else {
+                eprintln!("[sidebar] 主窗口唤起键 {} 被占用", double_tap_text(mhk_mods, mhk_vk));
             }
 
             /* 监视线程：发现配置变了就往热键线程投一条自定消息 */
@@ -1073,8 +1113,34 @@ pub fn spawn_hotkey_thread(app: AppHandle) {
                 if msg.message == WM_HOTKEY {
                     /* 按 id 区分：B001 = 侧边栏显隐，B002 = 唤起主窗口 */
                     if msg.w_param as i32 == MAIN_HOTKEY_ID {
-                        if let Err(e) = show_main(app.clone()) {
-                            eprintln!("[sidebar] Ctrl+Tab 唤起主窗口失败: {}", e);
+                        /* ⚠ 没有修饰键时是「双击」语义（默认双击空格）。
+                           全局热键拦的是**所有**按键，按一下不能就弹窗 ——
+                           否则用户打字时敲个空格窗口就跳出来。
+                           这里要求 400ms 内连按两次才算数。 */
+                        let need_double = {
+                            let (m, _) = load_main_hotkey(&app).unwrap_or((0, VK_SPACE));
+                            m == 0
+                        };
+                        let now = std::time::Instant::now();
+                        let ok = if need_double {
+                            let hit = LAST_MAIN_HK.lock().map(|g| *g).unwrap_or(None);
+                            match hit {
+                                Some(prev) if now.duration_since(prev).as_millis() < 400 => {
+                                    if let Ok(mut g) = LAST_MAIN_HK.lock() { *g = None; }
+                                    true
+                                }
+                                _ => {
+                                    if let Ok(mut g) = LAST_MAIN_HK.lock() { *g = Some(now); }
+                                    false
+                                }
+                            }
+                        } else {
+                            true
+                        };
+                        if ok {
+                            if let Err(e) = show_main(app.clone()) {
+                                eprintln!("[sidebar] 唤起主窗口失败: {}", e);
+                            }
                         }
                     } else {
                         let _ = toggle(&app);
@@ -1105,6 +1171,43 @@ pub fn set_hotkey(app: AppHandle, mods: u32, vk: u32) -> Result<String, String> 
     save_hotkey(&app, mods, vk);
     *HOTKEY_WANT.lock().unwrap() = Some((mods, vk));
     Ok(format!("ok:{}", hotkey_text(mods, vk)))
+}
+
+/// 读主窗口唤起键（给前端显示）。
+/// 默认「双击空格」，所以 mods=0 也是有效值。
+#[tauri::command]
+pub fn get_main_hotkey(app: AppHandle) -> Result<String, String> {
+    let (m, v) = load_main_hotkey(&app).unwrap_or((0, VK_SPACE));
+    Ok(double_tap_text(m, v))
+}
+
+/// 设置主窗口唤起键。
+///
+/// 没有修饰键 = 双击模式（用户按两下同一个键）。
+/// ⚠ 双击模式的注册方式和普通热键一样（只是 mods=0），
+/// 但「要按两下」这个语义在**没有修饰键**时才成立 ——
+/// 有修饰键时按一下就够。
+#[tauri::command]
+pub fn set_main_hotkey(app: AppHandle, mods: u32, vk: u32) -> Result<String, String> {
+    if vk == 0 { return Ok("none:按键无效".into()); }
+    /* 先试着注册，成功才写盘 —— 免得存了一个用不了的组合 */
+    unsafe {
+        if RegisterHotKey(std::ptr::null_mut(), MAIN_HOTKEY_ID, mods, vk) == 0 {
+            return Ok(format!("busy:{} 已被其它程序占用", double_tap_text(mods, vk)));
+        }
+        UnregisterHotKey(std::ptr::null_mut(), MAIN_HOTKEY_ID);
+    }
+    save_main_hotkey(&app, mods, vk);
+    Ok(format!("ok:{}", double_tap_text(mods, vk)))
+}
+
+/// 恢复默认快捷键（侧边栏 + 主窗口）。
+#[tauri::command]
+pub fn reset_hotkeys(app: AppHandle) -> Result<(), String> {
+    save_hotkey(&app, MOD_CONTROL | MOD_ALT, VK_SPACE);
+    save_main_hotkey(&app, 0, VK_SPACE);
+    *HOTKEY_WANT.lock().unwrap() = Some((MOD_CONTROL | MOD_ALT, VK_SPACE));
+    Ok(())
 }
 
 /// 供前端/调试手动切换（侧边栏里按 Esc 也可以调它）

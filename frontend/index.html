@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.8.4 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.8.5 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -1671,28 +1671,61 @@ html, body { margin: 0; padding: 0; }
           <div class="dshell-card">
             <h2 class="dshell-sub" style="margin:0 0 4px">侧边栏</h2>
             <div class="lg-field">
-              <label>呼出快捷键</label>
-              <input id="hkInput" class="dshell-input" readonly
-                     placeholder="点这里后按下组合键" style="cursor:pointer" />
-            </div>
-            <div style="height:12px"></div>
-            <div class="lg-field">
               <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
                 <input id="appbarChk" type="checkbox" style="margin:0" />
                 <span>占住屏幕边缘（其他窗口最大化时自动避开侧边栏）</span>
               </label>
             </div>
-            <div style="height:12px"></div>
+            <div style="height:10px"></div>
             <div class="lg-field">
               <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
                 <input id="rightClickChk" type="checkbox" style="margin:0" />
                 <span>启用右键（主界面和侧边栏）</span>
               </label>
             </div>
+            <div style="height:8px"></div>
+            <div class="lg-actions">
+              <span id="hkResult" class="lg-hint"></span>
+            </div>
+          </div>
+
+          <div class="dshell-card">
+            <h2 class="dshell-sub" style="margin:0 0 4px">快捷键</h2>
+            <p class="lg-hint" style="margin:0 0 10px">
+              点输入框后直接按下组合键即可修改。「全局」的关掉窗口也能用。
+            </p>
+
+            <div class="lg-field">
+              <label>唤起侧边栏（全局）</label>
+              <input id="hkInput" class="dshell-input" readonly
+                     placeholder="点这里后按下组合键" style="cursor:pointer" />
+            </div>
+            <div style="height:8px"></div>
+
+            <div class="lg-field">
+              <label>唤起主窗口（全局）</label>
+              <input id="hkMainInput" class="dshell-input" readonly
+                     placeholder="双击空格" style="cursor:pointer" />
+            </div>
+            <div style="height:8px"></div>
+
+            <div class="lg-field">
+              <label>切换页签（窗口内）</label>
+              <input id="hkPaneInput" class="dshell-input" readonly
+                     placeholder="Ctrl+Tab" style="cursor:pointer" />
+            </div>
+            <div style="height:8px"></div>
+
+            <div class="lg-field">
+              <label>收起主窗口（连按两次）</label>
+              <input id="hkCloseInput" class="dshell-input" readonly
+                     placeholder="Esc Esc" style="cursor:pointer" />
+            </div>
+
             <div style="height:12px"></div>
             <div class="lg-actions">
-
-              <span id="hkResult" class="lg-hint"></span>
+              <button id="hkReset" class="dshell-btn dshell-btnGhost">恢复默认</button>
+              <span id="hkHotResult" class="lg-hint"></span>
             </div>
           </div>
 
@@ -1740,7 +1773,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.4</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.5</span>
   </div>
 </div>
 
@@ -8608,13 +8641,26 @@ async function gradeAI(){
       .then(function(){ svcTestEl.disabled = false; });
   });
 
-  /* ---- 侧边栏：全局快捷键 + 占住屏幕边缘 ---- */
-  var hkInput  = document.getElementById("hkInput");
-  var hkResult = document.getElementById("hkResult");
-  var appbarChk= document.getElementById("appbarChk");
+  /* ================= 快捷键设置 =================
+     四个可改的键：
+       hkInput       唤起侧边栏（全局，Rust 注册）
+       hkMainInput   唤起主窗口（全局，Rust 注册）
+       hkPaneInput   切换页签（窗口内）
+       hkCloseInput  收起主窗口（窗口内，连按两次）
+     全局的两个交给 Rust；窗口内的两个存 localStorage，
+     页面自己按它判断 —— 这样主窗口隐藏时也能生效。
+     ============================================= */
+  var hkInput     = document.getElementById("hkInput");
+  var hkMainInput = document.getElementById("hkMainInput");
+  var hkPaneInput = document.getElementById("hkPaneInput");
+  var hkCloseInput= document.getElementById("hkCloseInput");
+  var hkResult    = document.getElementById("hkResult");
+  var hkHotResult = document.getElementById("hkHotResult");
+  var hkResetBtn  = document.getElementById("hkReset");
+  var appbarChk   = document.getElementById("appbarChk");
 
-  /* 当前待保存的组合（按下按键时填进来） */
-  var hkPending = null;
+  /* 当前待保存的组合（按下按键时填进来，失焦/回车时才提交） */
+  var hkPending = {};   /* { 哪个输入框: {mods, vk, text} } */
 
   function invoke(cmd, args){
     try {
@@ -8643,39 +8689,153 @@ async function gradeAI(){
     if (/^[a-zA-Z]$/.test(k)) return { vk: k.toUpperCase().charCodeAt(0), text: k.toUpperCase() };
     return null;
   }
-  function hkText(mods, vk){
+  function hkText(mods, vk, keyName){
     var s = "";
     if (mods & 2) s += "Ctrl+";
     if (mods & 1) s += "Alt+";
     if (mods & 4) s += "Shift+";
     if (mods & 8) s += "Win+";
-    return s + (hkPending ? hkPending.text : ("VK" + vk));
+    return s + (keyName || ("VK" + vk));
+  }
+  /* 「双击」类快捷键的显示文本 */
+  function dblText(mods, vk, keyName){
+    return mods === 0 ? ("双击 " + (keyName || ("VK" + vk))) : hkText(mods, vk, keyName);
   }
 
-  if (hkInput) {
-    hkInput.addEventListener("keydown", function(ev){
+  /* ---- 窗口内快捷键（页签切换 / 连按收起）存本地 ---- */
+  var HK_PANE_KEY  = "dsh.worktable.hkPane.v1";
+  var HK_CLOSE_KEY = "dsh.worktable.hkClose.v1";
+  function loadLocalHk(key, dMods, dVk){
+    try {
+      var o = JSON.parse(localStorage.getItem(key) || "null");
+      if (o && typeof o.mods === "number" && typeof o.vk === "number") return o;
+    } catch(e){}
+    return { mods: dMods, vk: dVk };
+  }
+  function saveLocalHk(key, o){
+    try { localStorage.setItem(key, JSON.stringify(o)); } catch(e){}
+  }
+  /* 给导航模块读（它要按用户设置判断） */
+  window.__hkPane  = loadLocalHk(HK_PANE_KEY, 2, 0x09);    /* Ctrl+Tab */
+  window.__hkClose = loadLocalHk(HK_CLOSE_KEY, 0, 0x1B);   /* Esc */
+
+  /* 读当前配置填进输入框 */
+  function fillHkAll(){
+    invoke("get_hotkey").then(function(t){
+      if (t && hkInput) hkInput.value = t;
+    }).catch(function(){ if (hkInput) hkInput.value = "Ctrl+Alt+Space"; });
+
+    invoke("get_main_hotkey").then(function(t){
+      if (t && hkMainInput) hkMainInput.value = t;
+    }).catch(function(){ if (hkMainInput) hkMainInput.value = "双击 Space"; });
+
+    if (hkPaneInput)  hkPaneInput.value  = hkText(window.__hkPane.mods, window.__hkPane.vk, vkName(window.__hkPane.vk));
+    if (hkCloseInput) hkCloseInput.value = dblText(window.__hkClose.mods, window.__hkClose.vk, vkName(window.__hkClose.vk));
+  }
+  function vkName(vk){
+    if (vk === 0x20) return "Space";
+    if (vk === 0x0D) return "Enter";
+    if (vk === 0x09) return "Tab";
+    if (vk === 0x1B) return "Esc";
+    if (vk >= 0x70 && vk <= 0x87) return "F" + (vk - 0x6F);
+    if (vk >= 0x30 && vk <= 0x39) return String.fromCharCode(vk);
+    if (vk >= 0x41 && vk <= 0x5A) return String.fromCharCode(vk);
+    return "VK" + vk;
+  }
+  fillHkAll();
+
+  /* 绑定一个快捷键输入框 */
+  function bindHkBox(box, opts){
+    if (!box) return;
+    box.addEventListener("keydown", function(ev){
       ev.preventDefault();
       ev.stopPropagation();
+      /* 只按修饰键本身 → 等下一个键，不要当成组合 */
+      if (ev.key === "Control" || ev.key === "Alt" || ev.key === "Shift" || ev.key === "Meta") return;
       var k = keyOf(ev);
-      if (!k) { hkResult.textContent = "这个键不支持，换一个"; return; }
+      if (!k) { if (hkHotResult) hkHotResult.textContent = "这个键不支持，换一个"; return; }
       var m = modsOf(ev);
-      if (!m) { hkResult.textContent = "至少要一个修饰键（Ctrl / Alt / Shift / Win）"; return; }
-      hkPending = { mods: m, vk: k.vk, text: k.text };
-      hkInput.value = hkText(m, 0);
-      hkResult.textContent = "按「保存」生效";
+      if (opts.needMod && !m) {
+        if (hkHotResult) hkHotResult.textContent = "这个快捷键至少要一个修饰键";
+        return;
+      }
+      hkPending[box.id] = { mods: m, vk: k.vk, text: k.text };
+      box.value = opts.double && m === 0 ? ("双击 " + k.text) : hkText(m, k.vk, k.text);
+      if (hkHotResult) hkHotResult.textContent = "回车或点别处生效";
     });
-    /* 聚焦时给个提示，避免用户不知道要按键 */
-    hkInput.addEventListener("focus", function(){
-      if (!hkPending) hkResult.textContent = "直接按下新的组合键";
+    /* 回车 / 失焦 → 提交 */
+    function commit(){
+      var p = hkPending[box.id];
+      if (!p) return;
+      delete hkPending[box.id];
+      opts.apply(p);
+    }
+    box.addEventListener("blur", commit);
+    box.addEventListener("keydown", function(ev){
+      if (ev.key === "Enter") { ev.preventDefault(); box.blur(); }
     });
   }
 
-  /* 读取当前配置 */
-  if (hkInput) {
-    invoke("get_hotkey").then(function(t){
-      if (t) hkInput.value = t;
-    }).catch(function(){ hkInput.value = "Ctrl+Alt+Space"; });
-  }
+  bindHkBox(hkInput, {
+    needMod: true,
+    apply: function(p){
+      invoke("set_hotkey", { mods: p.mods, vk: p.vk }).then(function(r){
+        if (hkResult) hkResult.textContent = String(r).indexOf("ok:") === 0 ? "✓ 已保存" : String(r).replace(/^\w+:/, "");
+        fillHkAll();
+      }).catch(function(e){
+        if (hkResult) hkResult.textContent = "✕ " + ((e && e.message) || e);
+      });
+    }
+  });
+
+  bindHkBox(hkMainInput, {
+    needMod: false,      /* 允许「双击某键」 */
+    double: true,
+    apply: function(p){
+      invoke("set_main_hotkey", { mods: p.mods, vk: p.vk }).then(function(r){
+        var s = String(r);
+        if (hkHotResult) hkHotResult.textContent = s.indexOf("ok:") === 0 ? "✓ 已保存" : s.replace(/^\w+:/, "");
+        fillHkAll();
+      }).catch(function(e){
+        if (hkHotResult) hkHotResult.textContent = "✕ " + ((e && e.message) || e);
+      });
+    }
+  });
+
+  bindHkBox(hkPaneInput, {
+    needMod: true,
+    apply: function(p){
+      var o = { mods: p.mods, vk: p.vk };
+      saveLocalHk(HK_PANE_KEY, o);
+      window.__hkPane = o;
+      if (hkHotResult) hkHotResult.textContent = "✓ 已保存";
+      fillHkAll();
+    }
+  });
+
+  bindHkBox(hkCloseInput, {
+    needMod: false,
+    double: true,
+    apply: function(p){
+      var o = { mods: p.mods, vk: p.vk };
+      saveLocalHk(HK_CLOSE_KEY, o);
+      window.__hkClose = o;
+      if (hkHotResult) hkHotResult.textContent = "✓ 已保存";
+      fillHkAll();
+    }
+  });
+
+  /* 恢复默认 */
+  if (hkResetBtn) hkResetBtn.addEventListener("click", function(ev){
+    ev.preventDefault();
+    invoke("reset_hotkeys").catch(function(){});
+    try { localStorage.removeItem(HK_PANE_KEY); } catch(e){}
+    try { localStorage.removeItem(HK_CLOSE_KEY); } catch(e){}
+    window.__hkPane  = { mods: 2, vk: 0x09 };
+    window.__hkClose = { mods: 0, vk: 0x1B };
+    fillHkAll();
+    if (hkHotResult) hkHotResult.textContent = "已恢复默认";
+  });
   /* ⚠ 勾选框的状态必须**等 kv 数据就绪**再读。
      localStorage 由 kv-bridge 从 SQLite 异步填充，
      这个脚本可能先于数据加载执行 —— 那时 localStorage 是空的，
@@ -10253,12 +10413,17 @@ document.querySelectorAll(".lg-head").forEach(function(h){
   }
 
   document.addEventListener('keydown', function(ev){
-    /* Ctrl+Tab：切页签（前台时由页面处理；不在前台时由 Rust 热键唤起窗口） */
-    if (ev.ctrlKey && ev.key === 'Tab') {
-      /* 有些环境里 Ctrl+Shift+Tab 也报 key=Tab，按 shift 反向 */
+    /* 读用户当前配置（设置里可能刚改过） */
+    var kp = window.__hkPane  || { mods: 2, vk: 0x09 };
+    var kc = window.__hkClose || { mods: 0, vk: 0x1B };
+    var isPaneKey  = (matchHk(ev, kp) && (kp.mods !== 0 || !ev.repeat));
+    var isCloseKey = matchHk(ev, kc);
+
+    /* 切换页签 */
+    if (isPaneKey) {
       ev.preventDefault();
       ev.stopPropagation();
-      cyclePane(ev.shiftKey ? -1 : 1);
+      cyclePane(ev.shiftKey && kp.mods === 0 ? -1 : 1);
       return;
     }
 
@@ -10286,20 +10451,71 @@ document.querySelectorAll(".lg-head").forEach(function(h){
       return;
     }
 
-    /* Esc：从子区域退回页签栏 */
-    if (ev.key === 'Escape' && navIdx >= 0) {
+    /* Esc：从子区域退回页签栏（这一下不算进「连按收起」） */
+    if (matchHk(ev, kc) && navIdx >= 0) {
       ev.preventDefault();
       leaveRows();
       return;
     }
+
+    /* 连按两次「收起键」→ 收起主窗口。
+       ⚠ 只有「不在子区域、也没弹窗」时才计次：
+         · 在子区域时第一下是「退回去」，不该算进收起
+         · 有弹窗时第一下是关弹窗
+       两次之间允许 1.2 秒。 */
+    if (isCloseKey && navIdx < 0 && !anyOverlayOpen()) {
+      var now = Date.now();
+      if (now - lastEscAt < 1200) {
+        lastEscAt = 0;
+        ev.preventDefault();
+        ev.stopPropagation();
+        try {
+          var inv = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+          if (inv) inv("main_window_action", { action: "close" }).catch(function(){});
+        } catch(e){}
+        return;
+      }
+      lastEscAt = now;
+    }
   }, true);
+
+  /* 按键是否匹配某个快捷键配置 {mods, vk} —— mods 必须完全相等 */
+  function matchHk(ev, hk){
+    if (!hk) return false;
+    var m = 0;
+    if (ev.altKey) m |= 1;
+    if (ev.ctrlKey) m |= 2;
+    if (ev.shiftKey) m |= 4;
+    if (ev.metaKey) m |= 8;
+    if (m !== hk.mods) return false;
+    var vk = 0;
+    var k = ev.key;
+    if (k === " " || ev.code === "Space") vk = 0x20;
+    else if (k === "Enter") vk = 0x0D;
+    else if (k === "Tab") vk = 0x09;
+    else if (k === "Escape") vk = 0x1B;
+    else if (/^F([1-9]|1[0-2])$/.test(k)) vk = 0x70 + (parseInt(k.slice(1),10) - 1);
+    else if (/^[0-9]$/.test(k)) vk = k.charCodeAt(0);
+    else if (/^[a-zA-Z]$/.test(k)) vk = k.toUpperCase().charCodeAt(0);
+    return vk === hk.vk;
+  }
+
+  /* 有没有挡住页面的浮层（弹窗、遮罩、下拉菜单） */
+  function anyOverlayOpen(){
+    var sels = ['.lg-mask', '.dshell-mask', '.lg-modal', '.modalMask', '.db-edit', '[data-overlay]'];
+    for (var i = 0; i < sels.length; i++) {
+      var el = document.querySelector(sels[i]);
+      if (el && el.offsetParent !== null) return true;
+    }
+    return false;
+  }
 
   /* 暴露给设置页展示 / 调试 */
   window.__kbnav = {
     cyclePane: cyclePane,
     enterRows: enterRows,
     leaveRows: leaveRows,
-    state: function(){ return { pane: navPane, idx: navIdx, tab: curPaneId() }; }
+    state: function(){ return { pane: navPane, idx: navIdx, tab: curPaneId(), lastEscAt: lastEscAt }; }
   };
 })();
 </script>
