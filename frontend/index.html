@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.8.7 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.8.8 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -1705,7 +1705,7 @@ html, body { margin: 0; padding: 0; }
             <div class="lg-field">
               <label>唤起主窗口（全局）</label>
               <input id="hkMainInput" class="dshell-input" readonly
-                     placeholder="双击空格" style="cursor:pointer" />
+                     placeholder="Ctrl+Q" style="cursor:pointer" />
             </div>
             <div style="height:8px"></div>
 
@@ -1773,7 +1773,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.7</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.8</span>
   </div>
 </div>
 
@@ -8641,11 +8641,11 @@ async function gradeAI(){
       .then(function(){ svcTestEl.disabled = false; });
   });
 
-  /* 主窗口唤起键：默认双击 Shift。
+  /* 主窗口唤起键：默认 Ctrl+Q（全局热键，Rust 注册）。
      ⚠ 不能用全局热键实现「双击」——
        曾经注册过 mods=0 + VK_SPACE，结果全局拦走所有空格，
        用户在别的程序里都没法按空格。所以：
-         · 主窗口在前台时 → 这里监听双击 Shift，直接激活自己
+         · 带修饰键 → Rust 全局热键，任何程序里都能叫回
          · 主窗口不在前台 → 侧边栏的全局热键先把它叫出来 */
   var MAIN_HK_KEY = "dsh.worktable.hkMain.v1";
   window.__hkMain = (function(){
@@ -8653,7 +8653,7 @@ async function gradeAI(){
       var o = JSON.parse(localStorage.getItem(MAIN_HK_KEY) || "null");
       if (o && typeof o.mods === "number" && typeof o.vk === "number") return o;
     } catch(e){}
-    return { mods: 0, vk: 0x10 };   /* 默认双击 Shift */
+    return { mods: 2, vk: 0x51 };   /* 默认 Ctrl+Q */
   })();
 
   (function(){
@@ -8674,7 +8674,7 @@ async function gradeAI(){
       return 0;
     }
     document.addEventListener('keydown', function(ev){
-      var hk = window.__hkMain || { mods: 0, vk: 0x10 };
+      var hk = window.__hkMain || { mods: 2, vk: 0x51 };
       /* 带修饰键的组合交给 Rust 全局热键，这里不重复处理 */
       if (hk.mods !== 0) return;
       if (vkOfKey(ev) !== hk.vk) return;
@@ -8786,7 +8786,7 @@ async function gradeAI(){
 
     /* 主窗口唤起键：以本地存储为准（双击手势走页面逻辑） */
     if (hkMainInput) {
-      var mh = window.__hkMain || { mods: 0, vk: 0x10 };
+      var mh = window.__hkMain || { mods: 2, vk: 0x51 };
       hkMainInput.value = dblText(mh.mods, mh.vk, vkName(mh.vk));
     }
 
@@ -8916,7 +8916,7 @@ async function gradeAI(){
     try { localStorage.removeItem(MAIN_HK_KEY); } catch(e){}
     window.__hkPane  = { mods: 2, vk: 0x09 };     /* Ctrl+Tab */
     window.__hkClose = { mods: 0, vk: 0x1B };     /* 双击 Esc */
-    window.__hkMain  = { mods: 0, vk: 0x10 };     /* 双击 Shift */
+    window.__hkMain  = { mods: 2, vk: 0x51 };     /* Ctrl+Q */
     fillHkAll();
     if (hkHotResult) hkHotResult.textContent = "已恢复默认";
   });

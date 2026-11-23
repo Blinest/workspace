@@ -39,6 +39,8 @@ const MOD_WIN: u32 = 0x0008;
 const VK_SPACE: u32 = 0x20;
 const VK_TAB: u32 = 0x09;
 const VK_SHIFT: u32 = 0x10;
+/// Q 键：主窗口唤起默认 Ctrl+Q
+const VK_Q: u32 = 0x51;
 const WM_HOTKEY: u32 = 0x0312;
 
 #[repr(C)]
@@ -1149,7 +1151,7 @@ pub fn spawn_hotkey_thread(app: AppHandle) {
                  · 主窗口不在前台 → 用户先按「唤起侧边栏」热键把侧边栏叫出来，
                    再从侧边栏点一下进主窗口
                只有用户在设置里显式改成**带修饰键**的组合时，才注册全局热键。 */
-            let (mhk_mods, mhk_vk) = load_main_hotkey(&app).unwrap_or((0, VK_SHIFT));
+            let (mhk_mods, mhk_vk) = load_main_hotkey(&app).unwrap_or((MOD_CONTROL, VK_Q));
             let main_hk_ok = if mhk_mods != 0 {
                 let ok = RegisterHotKey(std::ptr::null_mut(), MAIN_HOTKEY_ID, mhk_mods, mhk_vk) != 0;
                 if ok {
@@ -1230,7 +1232,7 @@ pub fn spawn_hotkey_thread(app: AppHandle) {
                            否则用户打字时敲个空格窗口就跳出来。
                            这里要求 400ms 内连按两次才算数。 */
                         let need_double = {
-                            let (m, _) = load_main_hotkey(&app).unwrap_or((0, VK_SHIFT));
+                            let (m, _) = load_main_hotkey(&app).unwrap_or((MOD_CONTROL, VK_Q));
                             m == 0
                         };
                         let now = std::time::Instant::now();
@@ -1292,7 +1294,7 @@ pub fn set_hotkey(app: AppHandle, mods: u32, vk: u32) -> Result<String, String> 
 /// 默认「双击 Shift」。
 #[tauri::command]
 pub fn get_main_hotkey(app: AppHandle) -> Result<String, String> {
-    let (m, v) = load_main_hotkey(&app).unwrap_or((0, VK_SHIFT));
+    let (m, v) = load_main_hotkey(&app).unwrap_or((MOD_CONTROL, VK_Q));
     Ok(double_tap_text(m, v))
 }
 
@@ -1325,7 +1327,7 @@ pub fn set_main_hotkey(app: AppHandle, mods: u32, vk: u32) -> Result<String, Str
 #[tauri::command]
 pub fn reset_hotkeys(app: AppHandle) -> Result<(), String> {
     save_hotkey(&app, MOD_CONTROL | MOD_ALT, VK_SPACE);
-    save_main_hotkey(&app, 0, VK_SHIFT);
+    save_main_hotkey(&app, MOD_CONTROL, VK_Q);
     *HOTKEY_WANT.lock().unwrap() = Some((MOD_CONTROL | MOD_ALT, VK_SPACE));
     Ok(())
 }
