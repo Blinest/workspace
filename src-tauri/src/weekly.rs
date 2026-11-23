@@ -35,6 +35,8 @@ static CONFIG: OnceLock<Mutex<Config>> = OnceLock::new();
 struct Config {
     api: String,
     token: String,
+    /// 周报汇总的文档根路径（连上思源后可改；空 = 用默认「/日常记录/待办」）
+    root: String,
 }
 
 fn cfg() -> &'static Mutex<Config> {
@@ -107,7 +109,31 @@ fn load_config() {
     c.api = std::env::var("SIYUAN_API_URL").unwrap_or_else(|_| "http://127.0.0.1:6806".into());
     c.token = std::env::var("SIYUAN_TOKEN").unwrap_or_default();
 
-    /* 文件覆盖环境变量的默认值（环境变量优先级最高的是「有值」时） */
+    /* ① 优先用统一的 config.json（设置界面里改的那份）。
+       weekly_api 为空表示「跟本机思源一致」，那就退回默认地址。 */
+    {
+        let uni = unified_config_path();
+        if let Ok(txt) = std::fs::read_to_string(&uni) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
+                let pick = |k: &str| -> String {
+                    v.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string()
+                };
+                let wa = pick("weekly_api");
+                let sa = pick("siyuan_base");
+                let st = pick("siyuan_token");
+                let root = pick("weekly_root");
+                if !wa.is_empty() {
+                    c.api = wa;
+                } else if !sa.is_empty() {
+                    c.api = sa;
+                    if !st.is_empty() { c.token = st; }
+                }
+                if !root.is_empty() { c.root = root; }
+            }
+        }
+    }
+
+    /* ② 老的 regen-config.json 仍可覆盖（保留兼容，环境变量优先级最高的是「有值」时） */
     if let Ok(txt) = std::fs::read_to_string(config_file()) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
             if let Some(a) = v.get("api").and_then(|x| x.as_str()) {
@@ -120,11 +146,28 @@ fn load_config() {
                     c.token = t.trim().to_string();
                 }
             }
+            if let Some(r) = v.get("root").and_then(|x| x.as_str()) {
+                if !r.trim().is_empty() {
+                    c.root = r.trim().to_string();
+                }
+            }
         }
+    }
+    c.api = c.api.trim().trim_end_matches('/').to_string();
+    if c.root.trim().is_empty() {
+        c.root = "/日常记录/待办".to_string();
     }
     if let Ok(mut g) = cfg().lock() {
         *g = c;
     }
+}
+
+/// 统一配置文件 config.json 的路径（和 config.rs 保持一致）
+fn unified_config_path() -> PathBuf {
+    let base = std::env::var("APPDATA").unwrap_or_default();
+    PathBuf::from(base)
+        .join("com.dsw.siyuan-research-worktable")
+        .join("config.json")
 }
 
 fn load_capacity() -> String {

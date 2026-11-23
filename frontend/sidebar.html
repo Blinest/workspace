@@ -1036,6 +1036,7 @@
   .foot{ flex:none; border-top:1px solid var(--line); padding:6px 12px; font-size:10.5px; color:#4a453d; }
 </style>
   <script src="kv-bridge.js"></script>
+  <script src="cfg-bridge.js"></script>
 </head>
 <body>
 
@@ -3499,34 +3500,22 @@
     clickTimer = setTimeout(function(){ clickTimer = null; toggleSub(ti0, si0); }, 220);
   });
 
-  /* ---------- 思源 API（与主窗口共用同一份 localStorage 配置） ---------- */
-  var CFG_KEY = "dsh.worktable.learninggraph.v1";
-  var _cfgPatched = false;
+  /* ---------- 思源 API 配置 ----------
+     统一由 config.json 提供（见 cfg-bridge.js）。
+     ⚠ 以前这里读 localStorage 里那个被主窗口两个 script 块共用的 key，
+       经常读到空的 token（kv-bridge 是异步填充的），
+       表现为「文档检索：未连接」「退出后设置丢了」。 */
   function cfg(){
-    var o = {};
-    try { o = JSON.parse(localStorage.getItem(CFG_KEY)) || {}; } catch(e){ o = {}; }
-    /* 页面刚加载时 kv-bridge 的内存镜像可能还没同步完，
-       读到的 token 是空的 —— 那样所有思源请求都会失败
-       （表现为"文档检索：思源未连接"）。这里用 SQLite 兜一次。 */
-    if (!o.token && !_cfgPatched) {
-      try {
-        var inv0 = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
-        if (inv0) {
-          _cfgPatched = true;    /* 只试一次，避免刷屏 */
-          inv0("kv_get", { key: CFG_KEY }).then(function(raw){
-            var real = null;
-            try { real = JSON.parse(raw || "null"); } catch(e2){}
-            if (real && real.token) {
-              localStorage.setItem(CFG_KEY, JSON.stringify(real));
-              /* 让依赖配置的卡片重新拉一次 */
-              try { if (typeof renderGraph === "function") renderGraph(); } catch(e3){}
-            }
-          }).catch(function(){});
-        }
-      } catch(eK){}
-    }
-    return o;
+    return (window.__CFG && window.__CFG.get()) || {};
   }
+  /* 配置到位后，让依赖它的卡片重画一次 */
+  try {
+    if (window.__CFG) window.__CFG.ready(function(){
+      try { if (typeof renderGraph === "function") renderGraph(); } catch(e3){}
+      try { if (typeof renderWeek === "function") renderWeek(); } catch(e4){}
+      try { if (typeof renderDb === "function") renderDb(); } catch(e5){}
+    });
+  } catch(eCfg){}
   function syPost(path, body){
     var c = cfg();
     if (!c.token) { return Promise.reject(new Error("未配置思源令牌")); }
@@ -4384,9 +4373,17 @@
 
   function remoteCfg(){
     var c = cfg();
+    /* 云端的笔记本 / 目录独立配置（和本地推送目录分开）。
+       没配就用默认，保证老用户不用改也能用。 */
+    var nb = String(c.cloudNb || "").trim() || REMOTE_NB_NAME;
+    var root = String(c.cloudRoot || "").trim();
+    if (root && root.charAt(0) !== "/") root = "/" + root;
+    root = root.replace(/\/+$/, "");
     return {
       base: String(c.wsBase || "").trim().replace(/\/+$/, ""),
-      token: String(c.wsToken || "").trim()
+      token: String(c.wsToken || "").trim(),
+      nbName: nb,
+      rootPath: root
     };
   }
   /* 本地思源：写到「个人 / 日常记录 / 待办」下 */
@@ -6221,16 +6218,16 @@
           .catch(function(e){ localErr = e; localDocs = []; })
       : Promise.resolve()
     ).then(function(){
-      /* ⚠ 云端的目录要和推送时一致。
-         以前这里写死 rootPath:""（读整个笔记本顶层），
-         推送却用 pushPathCfg() 的目录 —— 两边对不上，
-         推上去的文档拉不回来。 */
-      var cpp = pushPathCfg();
+      /* ⚠ 云端的目录必须用**云端自己的**配置，不能用本地推送目录。
+         以前这里写的是 pushPathCfg() —— 那是「本机思源」的推送目录，
+         拿它去云端目录里找文档，自然一条都找不到，
+         表现为「拉取只能读到本地的，云端明明有东西却读不到」。
+         现在云端单独有 cloudNb / cloudRoot（设置里可改）。 */
       return rc.token
         ? fetchSideDocs({
             base: rc.base, token: rc.token,
             nbName: rc.nbName || REMOTE_NB_NAME,
-            rootPath: cpp.root
+            rootPath: rc.rootPath || ""
           }).then(function(r){ cloudDocs = r || []; }).catch(function(){ cloudDocs = []; })
         : Promise.resolve();
     }).then(function(){
@@ -7426,14 +7423,18 @@
 
   /* ---- 同步频率设置（主窗口「设置 → 同步」）---- */
   function syncCfg(){
-    var d = { autoPush: true, autoPull: true, localEvery: 60000, cloudEvery: 3600000 };
+    var d = { mode: "auto", autoPush: true, autoPull: true,
+              localEvery: 60000, cloudEvery: 3600000 };
     try {
       var o = JSON.parse(localStorage.getItem("dsh.worktable.sync.v1") || "{}");
+      if (typeof o.mode === "string" && /^(auto|manual|never)$/.test(o.mode)) d.mode = o.mode;
       if (typeof o.autoPush === "boolean") d.autoPush = o.autoPush;
       if (typeof o.autoPull === "boolean") d.autoPull = o.autoPull;
       if (+o.localEvery > 0) d.localEvery = (+o.localEvery) * 1000;
       if (+o.cloudEvery > 0) d.cloudEvery = (+o.cloudEvery) * 1000;
     } catch(e){}
+    /* 「从不同步」= 推送和拉取全停，不管下面那两个开关怎么勾 */
+    if (d.mode === "never") { d.autoPush = false; d.autoPull = false; }
     return d;
   }
 
@@ -7443,7 +7444,8 @@
     var cf = syncCfg();
     if (_localTimer) { clearInterval(_localTimer); _localTimer = null; }
     if (_cloudTimer) { clearInterval(_cloudTimer); _cloudTimer = null; }
-    if (!cf.autoPull) return;    /* 关掉定时拉取就什么都不排 */
+    /* 「只手动」「从不同步」都不排定时器 */
+    if (!cf.autoPull || cf.mode !== "auto") return;
 
     _localTimer = setInterval(function(){
       if (!syncCfg().autoPull) return;

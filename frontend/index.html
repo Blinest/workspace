@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.7.17 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.8.0 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -1297,6 +1297,7 @@ html, body { margin: 0; padding: 0; }
   .lg-docLink:hover{ color:#1B365D; text-decoration:underline; }
 </style>
   <script src="kv-bridge.js"></script>
+  <script src="cfg-bridge.js"></script>
 </head>
 <body>
 <div class="lg-root" id="appRoot">
@@ -1515,13 +1516,7 @@ html, body { margin: 0; padding: 0; }
               <input id="apiToken" class="dshell-input lg-secret" type="password" placeholder="粘贴你的令牌" />
             </div>
             <div style="height:8px"></div>
-            <div class="lg-field">
-              <label>推送目录（笔记本 / 路径）</label>
-              <div style="display:flex;gap:8px">
-                <input id="pushNb" class="dshell-input" placeholder="个人" style="flex:0 0 130px" />
-                <input id="pushRoot" class="dshell-input" placeholder="/日常记录/待办" style="flex:1 1 auto" />
-              </div>
-            </div>
+            <!-- 推送目录移到「同步」卡片里了：它属于「往哪写」，不是「怎么连」 -->
             <div style="height:12px"></div>
             <div class="lg-actions">
               <button id="btnTest" class="dshell-btn dshell-btnGhost">测试连接</button>
@@ -1559,6 +1554,11 @@ html, body { margin: 0; padding: 0; }
               <label>API 令牌（服务器那台思源）</label>
               <input id="wsToken" class="dshell-input lg-secret" type="password" placeholder="留空则沿用本机令牌" />
             </div>
+            <div style="height:8px"></div>
+            <div class="lg-field">
+              <label>文档路径（在服务器上汇总哪些文档）</label>
+              <input id="wsRoot" class="dshell-input" placeholder="/日常记录/待办" />
+            </div>
             <div style="height:12px"></div>
             <div class="lg-actions">
               <button id="wsTest" class="dshell-btn dshell-btnGhost">测试连接</button>
@@ -1568,6 +1568,27 @@ html, body { margin: 0; padding: 0; }
 
           <div class="dshell-card">
             <h2 class="dshell-sub" style="margin:0 0 4px">同步</h2>
+
+            <!-- 同步模式：多一个「从不同步」，一键停掉全部自动同步 -->
+            <div class="lg-field">
+              <label>同步模式</label>
+              <select id="syncMode" class="dshell-input">
+                <option value="auto">自动（按下面的间隔）</option>
+                <option value="manual">只手动（点按钮才同步）</option>
+                <option value="never">从不同步</option>
+              </select>
+            </div>
+            <div style="height:8px"></div>
+
+            <!-- 本地思源推送目录（从「思源笔记连接」挪过来的） -->
+            <div class="lg-field">
+              <label>本地思源推送目录（笔记本 / 路径）</label>
+              <div style="display:flex;gap:8px">
+                <input id="pushNb" class="dshell-input" placeholder="个人" style="flex:0 0 130px" />
+                <input id="pushRoot" class="dshell-input" placeholder="/日常记录/待办" style="flex:1 1 auto" />
+              </div>
+            </div>
+            <div style="height:10px"></div>
 
             <div class="lg-field">
               <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
@@ -1597,10 +1618,13 @@ html, body { margin: 0; padding: 0; }
             <div class="lg-field">
               <label>云端拉取间隔</label>
               <select id="syncCloudEvery" class="dshell-input">
-                <option value="120">2 分钟</option>
                 <option value="300">5 分钟</option>
                 <option value="600">10 分钟</option>
                 <option value="1800">30 分钟</option>
+                <option value="3600">1 小时</option>
+                <option value="7200">2 小时</option>
+                <option value="21600">6 小时</option>
+                <option value="86400">1 天</option>
               </select>
             </div>
 
@@ -1689,7 +1713,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.7.17</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.0</span>
   </div>
 </div>
 
@@ -1734,6 +1758,19 @@ window.DSW_CONFIG={siyuanBase:"http://127.0.0.1:6806",siyuanToken:"",aiBase:"htt
   if (h("aiModel")) h("aiModel").value = b.settings.aiModel;
   if (h("aiKey")) h("aiKey").value = b.settings.aiKey;
   se();
+  /* config.json 读回来后，用它的值覆盖输入框（它才是权威来源） */
+  try {
+    if (window.__CFG) window.__CFG.ready(function(c){
+      if (!c) return;
+      if (c.base)  { b.settings.base = c.base;   if (h("apiBase")) h("apiBase").value = c.base; }
+      if (c.token) { b.settings.token = c.token; if (h("apiToken")) h("apiToken").value = c.token; }
+      if (c.aiBase)  { b.settings.aiBase = c.aiBase;   if (h("aiBase")) h("aiBase").value = c.aiBase; }
+      if (c.aiModel) { b.settings.aiModel = c.aiModel; if (h("aiModel")) h("aiModel").value = c.aiModel; }
+      if (c.aiKey)   { b.settings.aiKey = c.aiKey;     if (h("aiKey")) h("aiKey").value = c.aiKey; }
+      try { localStorage.setItem(te, JSON.stringify(b.settings)); } catch(e){}
+      se();
+    });
+  } catch(eCfg0){}
 }function ne(){
   /* ⚠ 输入框为空时保留原值，不要覆盖。
      这些框常常没被碰过（值就是空串），
@@ -1748,6 +1785,21 @@ window.DSW_CONFIG={siyuanBase:"http://127.0.0.1:6806",siyuanToken:"",aiBase:"htt
   b.settings.aiModel = keep("aiModel",  b.settings.aiModel || pt.aiModel);
   b.settings.aiKey   = keep("aiKey",    b.settings.aiKey);
   try{ localStorage.setItem(te, JSON.stringify(b.settings)); }catch(e){}
+  /* ⚠ 同时写进 config.json。
+     以前只写 localStorage，而这个 key 被两个 script 块共用、
+     各自整份覆盖 —— 退出后 API 地址/令牌就没了。
+     config_set 是按字段合并，不会抹掉别的模块存的字段。 */
+  try {
+    if (window.__CFG) {
+      window.__CFG.set({
+        base: b.settings.base,
+        token: b.settings.token,
+        aiBase: b.settings.aiBase,
+        aiModel: b.settings.aiModel,
+        aiKey: b.settings.aiKey
+      });
+    }
+  } catch(eCfg){}
   se();
 }var _cfgLoading = true;   /* 首次从 SQLite 补齐之前，先不显示"未连接" */
 function se(){
@@ -8242,7 +8294,13 @@ async function gradeAI(){
   var btnNote = document.getElementById("wkNoteBtn");
   var stNote  = document.getElementById("wkNoteStatus");
 
-  function cfg(){ try { return JSON.parse(localStorage.getItem(CFG_KEY)) || {}; } catch(e){ return {}; } }
+  /* ⚠ 配置统一走 window.__CFG（由文件顶部那段配置桥接填充）。
+     以前这里直接读 localStorage[CFG_KEY]，而这个 key 被两个 script 块共用，
+     各自把「自己关心的字段」整份写回去 —— 后写的会抹掉先写的。
+     表现就是「退出后 API 地址/令牌不见了」。
+     现在改为读写 config.json（Rust 侧按字段 merge），不会再互相覆盖。 */
+  function cfg(){ return (window.__CFG && window.__CFG.get()) || {}; }
+  function cfgSave(patch){ return (window.__CFG && window.__CFG.set(patch)) || Promise.resolve({}); }
   function note(msg, kind){
     if (!stNote) return;
     stNote.textContent = msg || "";
@@ -8375,40 +8433,55 @@ async function gradeAI(){
 
   if (btnNote) btnNote.addEventListener("click", function(ev){ ev.preventDefault(); runNoteSummary(); });
 
-  /* ---------- 周报数据源：存 localStorage 并同步给 3918（番茄钟周报也用它） ---------- */
+  /* ---------- 周报数据源：存 config.json 并同步给 3918 ---------- */
   var wsBaseEl = document.getElementById("wsBase");
   var wsTokenEl = document.getElementById("wsToken");
+  var wsRootEl = document.getElementById("wsRoot");
 
   var wsResultEl = document.getElementById("wsResult");
 
-  function cfgSave(patch){
-    var c = cfg();
-    for (var k in patch) if (Object.prototype.hasOwnProperty.call(patch, k)) c[k] = patch[k];
-    try { localStorage.setItem(CFG_KEY, JSON.stringify(c)); } catch(e){}
-    return c;
-  }
+  /* ⚠ 这里以前又定义了一次 cfgSave（整份覆盖同一个 localStorage key），
+     正是它把另一个模块存的字段抹掉的。现在统一用上面的 cfgSave，
+     它走 config.json 的按字段合并，不会再覆盖别人。 */
+
   function syncWs(c){
     return fetch("http://127.0.0.1:3918/config", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ api: c.wsBase || c.base || "", token: c.wsToken || c.token || "" })
+      body: JSON.stringify({
+        api: c.wsBase || c.base || "",
+        token: c.wsToken || c.token || "",
+        root: c.weeklyRoot || ""
+      })
     }).then(function(r){ return r.json(); });
   }
 
-  if (wsBaseEl) wsBaseEl.value = cfg().wsBase || "";
-  if (wsTokenEl) wsTokenEl.value = cfg().wsToken || "";
-  if (wsResultEl && cfg().wsBase) wsResultEl.textContent = "当前：" + cfg().wsBase;
+  function fillWs(){
+    var c = cfg();
+    if (wsBaseEl) wsBaseEl.value = c.wsBase || "";
+    if (wsTokenEl) wsTokenEl.value = c.wsToken || "";
+    if (wsRootEl) wsRootEl.value = c.weeklyRoot || "/日常记录/待办";
+    if (wsResultEl && c.wsBase) wsResultEl.textContent = "当前：" + c.wsBase;
+  }
+  fillWs();
+
+  /* 配置从文件加载完成后再刷一遍输入框（首次打开时配置还没到） */
+  if (window.__CFG) window.__CFG.ready(function(){ fillWs(); });
+
   if (cfg().wsBase) syncWs(cfg()).catch(function(){});
 
   /* 保存周报配置（不发请求，纯存） */
   function saveWs(){
     var api = (wsBaseEl.value || "").trim();
     var tk  = (wsTokenEl.value || "").trim();
+    var root = wsRootEl ? (wsRootEl.value || "").trim() : "";
     if (api && !/^https?:\/\//i.test(api)) {
       wsResultEl.textContent = "地址要以 http:// 或 https:// 开头";
       return false;
     }
-    var cf = cfgSave({ wsBase: api, wsToken: tk });
+    if (root && root.charAt(0) !== "/") root = "/" + root;
+    cfgSave({ wsBase: api, wsToken: tk, weeklyRoot: root });
+    var cf = cfg();
     syncWs(cf).then(function(j){
       if (!j || !j.ok) throw new Error((j && j.error) || "配置写入失败");
       wsResultEl.textContent = "已保存" + (api ? "：" + api : "（已清空）");
@@ -8419,7 +8492,7 @@ async function gradeAI(){
   }
 
   /* 填写即保存 */
-  autoSave([wsBaseEl, wsTokenEl], saveWs);
+  autoSave([wsBaseEl, wsTokenEl, wsRootEl], saveWs);
 
   /* 只剩一个「测试连接」按钮 */
   var wsTestEl = document.getElementById("wsTest");
@@ -8637,15 +8710,19 @@ async function gradeAI(){
     var chkPull  = document.getElementById("syncAutoPull");
     var selLocal = document.getElementById("syncLocalEvery");
     var selCloud = document.getElementById("syncCloudEvery");
+    var selMode  = document.getElementById("syncMode");
+    var pushNbEl = document.getElementById("pushNb");
+    var pushRootEl = document.getElementById("pushRoot");
     var stateEl  = document.getElementById("syncState");
     var resEl    = document.getElementById("syncResult");
     if (!chkPush) return;
 
-    /* 默认：推送开、拉取开、本地 1 分钟、云端 5 分钟 */
+    /* 默认：自动、推送开、拉取开、本地 1 分钟、云端 1 小时 */
     function load(){
-      var d = { autoPush: true, autoPull: true, localEvery: 60, cloudEvery: 300 };
+      var d = { mode: "auto", autoPush: true, autoPull: true, localEvery: 60, cloudEvery: 3600 };
       try {
         var o = JSON.parse(localStorage.getItem(K) || "{}");
+        if (typeof o.mode === "string" && /^(auto|manual|never)$/.test(o.mode)) d.mode = o.mode;
         if (typeof o.autoPush === "boolean")  d.autoPush  = o.autoPush;
         if (typeof o.autoPull === "boolean")  d.autoPull  = o.autoPull;
         if (+o.localEvery > 0) d.localEvery = +o.localEvery;
@@ -8654,42 +8731,85 @@ async function gradeAI(){
       return d;
     }
 
+    /* 60 的倍数换成人话：1 小时 / 2 小时 / 1 天 */
     function fmt(n){
       n = +n || 0;
-      return n >= 60 ? (n % 60 === 0 ? (n / 60) + " 分钟" : n + " 秒") : n + " 秒";
+      if (n >= 86400 && n % 86400 === 0) return (n / 86400) + " 天";
+      if (n >= 3600 && n % 3600 === 0) return (n / 3600) + " 小时";
+      if (n >= 60 && n % 60 === 0) return (n / 60) + " 分钟";
+      return n + " 秒";
     }
 
     function paint(){
       var s = load();
+      if (selMode) selMode.value = s.mode;
       chkPush.checked = s.autoPush;
       chkPull.checked = s.autoPull;
-      selLocal.value = String(s.localEvery);
-      selCloud.value = String(s.cloudEvery);
-      selLocal.disabled = !s.autoPull;
-      selCloud.disabled = !s.autoPull;
-      stateEl.textContent =
-        (s.autoPush ? "改动后自动推送" : "推送已关（只能手动推）") + " · " +
-        (s.autoPull ? "拉取：本地每 " + fmt(s.localEvery) + "、云端每 " + fmt(s.cloudEvery) : "不自动拉取");
+      /* 下拉里没有这个值（老配置是 120 之类）就加一项，别让选择框空白 */
+      [ [selLocal, s.localEvery], [selCloud, s.cloudEvery] ].forEach(function(pair){
+        var el = pair[0], v = String(pair[1]);
+        if (!el) return;
+        if (!Array.prototype.some.call(el.options, function(o){ return o.value === v; })) {
+          var op = document.createElement("option");
+          op.value = v; op.textContent = fmt(pair[1]);
+          el.appendChild(op);
+        }
+        el.value = v;
+      });
+      /* 「从不同步」「只手动」时，下面的细项全部置灰 */
+      var off = (s.mode !== "auto");
+      chkPush.disabled = off;
+      chkPull.disabled = off;
+      selLocal.disabled = off || !s.autoPull;
+      selCloud.disabled = off || !s.autoPull;
+      if (s.mode === "never") {
+        stateEl.textContent = "从不同步（数据只留在这台电脑上）";
+      } else if (s.mode === "manual") {
+        stateEl.textContent = "只手动同步（点上面的「立即拉取」，推送靠侧边栏的 ↑）";
+      } else {
+        stateEl.textContent =
+          (s.autoPush ? "改动后自动推送" : "推送已关（只能手动推）") + " · " +
+          (s.autoPull ? "拉取：本地每 " + fmt(s.localEvery) + "、云端每 " + fmt(s.cloudEvery) : "不自动拉取");
+      }
     }
 
     /* 侧边栏监听这个键的 storage 事件来重设定时器 */
     function save(){
+      var mode = selMode ? selMode.value : "auto";
       var s = {
-        autoPush: !!chkPush.checked,
-        autoPull: !!chkPull.checked,
+        mode: mode,
+        /* 从不同步 = 推送和拉取都关掉 */
+        autoPush: mode === "never" ? false : !!chkPush.checked,
+        autoPull: mode === "never" ? false : !!chkPull.checked,
         localEvery: +selLocal.value || 60,
-        cloudEvery: +selCloud.value || 300
+        cloudEvery: +selCloud.value || 3600
       };
       try { localStorage.setItem(K, JSON.stringify(s)); } catch(e){}
       /* 同步和老的 pausePush 保持一致：关掉自动推送 == 暂停推送 */
-      try { localStorage.setItem("dsh.worktable.pausePush", s.autoPush ? "0" : "1"); } catch(e){}
+      try { localStorage.setItem("dsh.worktable.pausePush", (s.autoPush && mode !== "never") ? "0" : "1"); } catch(e){}
+      /* 推送目录属于「路径类」配置，落盘到 config.json */
+      if (pushNbEl && pushRootEl && window.__CFG) {
+        var nb = (pushNbEl.value || "").trim() || "个人";
+        var root = (pushRootEl.value || "").trim() || "/日常记录/待办";
+        if (root.charAt(0) !== "/") root = "/" + root;
+        window.__CFG.set({ pushNb: nb, pushRoot: root });
+      }
       paint();
       resEl.style.color = "";
       resEl.textContent = "已保存";
       setTimeout(function(){ if (resEl.textContent === "已保存") resEl.textContent = ""; }, 1600);
     }
 
-    [chkPush, chkPull, selLocal, selCloud].forEach(function(el){
+    /* 推送目录的两个输入框，初值从 config.json 来 */
+    function fillPushPath(){
+      var c = (window.__CFG && window.__CFG.get()) || {};
+      if (pushNbEl) pushNbEl.value = c.pushNb || "个人";
+      if (pushRootEl) pushRootEl.value = c.pushRoot || "/日常记录/待办";
+    }
+    fillPushPath();
+    if (window.__CFG) window.__CFG.ready(fillPushPath);
+
+    [chkPush, chkPull, selLocal, selCloud, selMode, pushNbEl, pushRootEl].forEach(function(el){
       if (el) el.addEventListener("change", save);
     });
 
@@ -8981,7 +9101,9 @@ async function gradeAI(){
     if (notice) noticeTimer = setTimeout(function(){ notice = ""; render(); }, 6000);
   }
 
-  function cfg(){ try { return JSON.parse(localStorage.getItem(CFG_KEY)) || {}; } catch(e){ return {}; } }
+  /* 与上面那个 script 块共用同一份配置（config.json），
+     不再各自读同一个 localStorage key —— 那正是字段互相覆盖的根源。 */
+  function cfg(){ return (window.__CFG && window.__CFG.get()) || {}; }
   function apiPost(base, token, path, body){
     return fetch(String(base).replace(/\/+$/, "") + path, {
       method: "POST",

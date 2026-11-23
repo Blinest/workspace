@@ -10,6 +10,8 @@ mod dragdrop;
 mod weekly;
 mod appbar;
 mod kvstore;
+mod config;
+mod tray;
 
 use tauri::Manager;
 
@@ -56,6 +58,8 @@ fn main() {
             sidebar::set_hotkey,
             appbar::appbar_set,
             appbar::appbar_save_flag,
+            config::config_get,
+            config::config_set,
             dragdrop::take_dropped_files,
             dragdrop::read_file_base64,
             dragdrop::drag_state,
@@ -128,6 +132,8 @@ fn main() {
             sidebar::spawn_workarea_watcher(handle.clone());
             // 托管系统拖放（WebView2 会拦截 HTML 拖放事件）
             dragdrop::attach(&handle);
+            /* 系统托盘：关掉主窗口后还能从这里把程序叫回来 / 彻底退出 */
+            tray::attach(&handle);
             /* ⚠ 启动时在 Rust 侧恢复「占住屏幕边缘」。
                只靠前端 invoke 不可靠：主窗口常常是隐藏的，
                隐藏窗口里的定时器不一定跑 —— 于是开关记录着 1
