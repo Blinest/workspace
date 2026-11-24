@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- 思源科研工作台 v0.8.10 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
+<!-- 思源科研工作台 v0.8.11 · 生成于 2026-09-16 · 单文件、零依赖、数据只在你本机 -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
@@ -1773,7 +1773,7 @@ html, body { margin: 0; padding: 0; }
     <span class="lg-footSep">·</span>
     <span>© 2026 作者保留所有权利，禁止二次分发或转售</span>
     <span class="lg-spacer"></span>
-    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.10</span>
+    <span class="lg-footHint">本地运行 · 数据不出本机 · v0.8.11</span>
   </div>
 </div>
 
@@ -8678,6 +8678,9 @@ async function gradeAI(){
       /* 带修饰键的组合交给 Rust 全局热键，这里不重复处理 */
       if (hk.mods !== 0) return;
       if (vkOfKey(ev) !== hk.vk) return;
+      /* ⚠ 双击手势必须是「裸按」：带任何修饰键都不算。
+         否则用户按 Ctrl+Q（另一个快捷键）时也会被这里记成一次双击。 */
+      if (ev.ctrlKey || ev.altKey || ev.shiftKey || ev.metaKey) return;
       /* 双击：350ms 内按两次 */
       var now = Date.now();
       if (now - lastShiftAt < 350) {

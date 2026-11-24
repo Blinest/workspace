@@ -41,6 +41,11 @@ const VK_TAB: u32 = 0x09;
 const VK_SHIFT: u32 = 0x10;
 /// Q 键：主窗口唤起默认 Ctrl+Q
 const VK_Q: u32 = 0x51;
+/// 修饰键的通用码（GetAsyncKeyState 用）
+const VK_CONTROL: i32 = 0x11;
+const VK_MENU: i32 = 0x12;
+const VK_LWIN: i32 = 0x5B;
+const VK_RWIN: i32 = 0x5C;
 const WM_HOTKEY: u32 = 0x0312;
 
 #[repr(C)]
@@ -102,6 +107,19 @@ extern "system" fn keyboard_hook(code: i32, w_param: usize, l_param: isize) -> i
         let vk = unsafe { *(l_param as *const u32) };
         let target = HK_TARGET_VK.load(Ordering::Relaxed);
         if target != 0 && vk == target {
+            /* ⚠ 双击手势必须是「裸按」：同时按着 Ctrl / Alt / Shift / Win 都不算。
+               否则用户按 Ctrl+Q（另一个快捷键）时也会被记成一次双击，
+               攒够两次就把主窗口弹出来 —— 这也是要防的。 */
+            let ctrl = unsafe { GetAsyncKeyState(VK_CONTROL) } as u16 & 0x8000 != 0;
+            let alt  = unsafe { GetAsyncKeyState(VK_MENU) } as u16 & 0x8000 != 0;
+            let shift= unsafe { GetAsyncKeyState(VK_SHIFT as i32) } as u16 & 0x8000 != 0;
+            let win  = (unsafe { GetAsyncKeyState(VK_LWIN) } as u16 & 0x8000 != 0)
+                    || (unsafe { GetAsyncKeyState(VK_RWIN) } as u16 & 0x8000 != 0);
+            if ctrl || alt || shift || win {
+                /* 带修饰键：不计入双击，并清掉之前那次 */
+                if let Ok(mut g) = HK_LAST_AT.lock() { *g = None; }
+                return unsafe { CallNextHookEx(std::ptr::null_mut(), code, w_param, l_param) };
+            }
             let now = std::time::Instant::now();
             let mut hit = false;
             if let Ok(mut g) = HK_LAST_AT.lock() {
@@ -140,6 +158,8 @@ extern "system" {
     fn CallNextHookEx(hhk: *mut c_void, code: i32, w_param: usize, l_param: isize) -> isize;
     fn GetModuleHandleW(name: *const u16) -> *mut c_void;
     fn GetLastError() -> u32;
+    /* 查某个键当前是否按着（钩子里判断有没有带修饰键） */
+    fn GetAsyncKeyState(vk: i32) -> i16;
     fn GetMessageW(msg: *mut Msg, hwnd: *mut c_void, min: u32, max: u32) -> i32;
     fn TranslateMessage(msg: *const Msg) -> i32;
     fn DispatchMessageW(msg: *const Msg) -> isize;
@@ -1166,19 +1186,36 @@ pub fn spawn_hotkey_thread(app: AppHandle) {
             };
 
             /* 双击手势：主窗口隐藏后页面收不到按键，
-               所以用低级键盘钩子在这里监听（只看不拦，不影响正常打字）。 */
-            HK_TARGET_VK.store(mhk_vk, Ordering::Relaxed);
-            if let Ok(mut g) = HK_APP.lock() { *g = Some(app.clone()); }
-            /* ⚠ HMODULE 传当前进程的模块句柄，不要传 null。
-               低级钩子虽然文档说 hMod 可为 null，但部分环境会因此安装失败。 */
-            let hmod = GetModuleHandleW(std::ptr::null());
-            let hhook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_hook, hmod, 0);
-            if hhook.is_null() {
-                let err = GetLastError();
-                eprintln!("[sidebar] 键盘钩子安装失败（错误码 {}）", err);
+               所以用低级键盘钩子在这里监听（只看不拦，不影响正常打字）。
+
+               ⚠ 只有**没有修饰键**的配置才算「双击手势」。
+                  像 Ctrl+Q 这种带修饰键的组合走上面的 RegisterHotKey，
+                  绝不能也扔给钩子 —— 钩子只看 vkCode、**不看修饰键**，
+                  设成 Q 就会变成「连按两次 Q 也唤起主窗口」（实测踩过）。 */
+            if mhk_mods == 0 {
+                HK_TARGET_VK.store(mhk_vk, Ordering::Relaxed);
+                if let Ok(mut g) = HK_APP.lock() { *g = Some(app.clone()); }
             } else {
-                eprintln!("[sidebar] 键盘钩子已安装，监听 {:?}", hotkey_text(0, mhk_vk));
+                /* 带修饰键：关掉钩子的双击判断 */
+                HK_TARGET_VK.store(0, Ordering::Relaxed);
             }
+            let hhook = if mhk_mods == 0 {
+                /* ⚠ HMODULE 传当前进程的模块句柄，不要传 null。
+                   低级钩子虽然文档说 hMod 可为 null，但部分环境会因此安装失败。 */
+                let hmod = GetModuleHandleW(std::ptr::null());
+                let h = SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_hook, hmod, 0);
+                if h.is_null() {
+                    let err = GetLastError();
+                    eprintln!("[sidebar] 键盘钩子安装失败（错误码 {}）", err);
+                } else {
+                    eprintln!("[sidebar] 键盘钩子已安装，监听 {:?}", hotkey_text(0, mhk_vk));
+                }
+                h
+            } else {
+                eprintln!("[sidebar] 主窗口唤起键带修饰键，不启用键盘钩子（避免双击{}误触）",
+                          hotkey_text(0, mhk_vk));
+                std::ptr::null_mut()
+            };
 
             /* 监视线程：发现配置变了就往热键线程投一条自定消息 */
             let _ = std::thread::Builder::new()
@@ -1301,15 +1338,17 @@ pub fn get_main_hotkey(app: AppHandle) -> Result<String, String> {
 /// 设置主窗口唤起键。
 ///
 /// mods != 0 → 注册成全局热键（别的程序里也能叫回主窗口）
-/// mods == 0 → 双重手势：**不注册全局热键**，由页面自己监听。
-///             （注册了会像空格那样被全局拦走，见 load_main_hotkey 的说明）
+/// mods == 0 → 双重手势：不注册全局热键，由键盘钩子监听
 #[tauri::command]
 pub fn set_main_hotkey(app: AppHandle, mods: u32, vk: u32) -> Result<String, String> {
     if vk == 0 { return Ok("none:按键无效".into()); }
     if mods == 0 {
-        /* 双击手势：存下来给前端读，同时确保没有残留的全局注册 */
+        /* 双击手势：存下来，并让键盘钩子改成监听这个键 */
         save_main_hotkey(&app, 0, vk);
         unsafe { let _ = UnregisterHotKey(std::ptr::null_mut(), MAIN_HOTKEY_ID); }
+        /* ⚠ 钩子目标键必须跟着变，否则还是按旧键触发 */
+        HK_TARGET_VK.store(vk, Ordering::Relaxed);
+        if let Ok(mut g) = HK_LAST_AT.lock() { *g = None; }
         return Ok(format!("ok:{}", double_tap_text(0, vk)));
     }
     /* 先试着注册，成功才写盘 —— 免得存了一个用不了的组合 */
@@ -1320,6 +1359,12 @@ pub fn set_main_hotkey(app: AppHandle, mods: u32, vk: u32) -> Result<String, Str
         UnregisterHotKey(std::ptr::null_mut(), MAIN_HOTKEY_ID);
     }
     save_main_hotkey(&app, mods, vk);
+    /* ⚠ 带修饰键时要**关掉**钩子的双击判断。
+       钩子只看 vkCode、不看修饰键 ——
+       设成 Q 就会变成「连按两次 Q 也唤起主窗口」。
+       用户改成 Ctrl+Q 后还能双击 Q 唤起，就是这个原因。 */
+    HK_TARGET_VK.store(0, Ordering::Relaxed);
+    if let Ok(mut g) = HK_LAST_AT.lock() { *g = None; }
     Ok(format!("ok:{}", double_tap_text(mods, vk)))
 }
 
@@ -1329,6 +1374,9 @@ pub fn reset_hotkeys(app: AppHandle) -> Result<(), String> {
     save_hotkey(&app, MOD_CONTROL | MOD_ALT, VK_SPACE);
     save_main_hotkey(&app, MOD_CONTROL, VK_Q);
     *HOTKEY_WANT.lock().unwrap() = Some((MOD_CONTROL | MOD_ALT, VK_SPACE));
+    /* 默认是 Ctrl+Q（带修饰键）→ 关掉钩子的双击判断 */
+    HK_TARGET_VK.store(0, Ordering::Relaxed);
+    if let Ok(mut g) = HK_LAST_AT.lock() { *g = None; }
     Ok(())
 }
 
