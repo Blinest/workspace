@@ -2,7 +2,7 @@
 # 一键配置 Nginx 反向代理 + Let's Encrypt HTTPS
 #
 # 用法（在服务器上，把域名换掉）：
-#   sudo bash deploy/setup-nginx-https.sh invoice.example.com your@email.com
+#   sudo bash deploy/setup-nginx-https.sh invoice.blinest.icu your@email.com
 #
 # 前提：
 #   1. 域名 A 记录已经指向 8.155.146.150，且已生效（dig 能查出来）
@@ -16,7 +16,7 @@ EMAIL="${2:-}"
 
 if [ -z "$DOMAIN" ]; then
   echo "用法: sudo bash $0 <域名> [邮箱]"
-  echo "例:   sudo bash $0 invoice.example.com me@example.com"
+  echo "例:   sudo bash $0 invoice.blinest.icu your-email@example.com"
   exit 1
 fi
 
@@ -30,7 +30,11 @@ echo "  $DOMAIN -> $RESOLVED"
 SERVER_IP=$(curl -s --max-time 5 https://api.ipify.org || echo "未知")
 echo "  本机公网 IP: $SERVER_IP"
 if [ "$RESOLVED" != "$SERVER_IP" ]; then
-  echo "  ⚠ 解析的 IP 和本机公网 IP 不一致，证书申请可能失败"
+  echo "  ⚠ 解析的 IP 和本机公网 IP 不一致"
+  echo "    你现在解析到: $RESOLVED"
+  echo "    常见原因：Cloudflare 开了代理（橙色云朵）。"
+  echo "    请到 Cloudflare 把这条 A 记录改成「仅限 DNS」（灰色云朵），等几分钟再试。"
+  exit 1
 fi
 
 echo "=== 2/6 确认服务在跑 ==="

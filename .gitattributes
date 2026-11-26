@@ -1,0 +1,8 @@
+# Linux 部署脚本必须保持 LF 行尾，否则在服务器上执行会报
+# `/usr/bin/env: 'bash\r': No such file or directory`
+*.sh text eol=lf
+deploy/*.sh text eol=lf
+
+# Dockerfile 和 compose 也用 LF
+deploy/Dockerfile text eol=lf
+deploy/*.yml text eol=lf

@@ -4,8 +4,15 @@
 
 **本方案：带 OCR（能识别扫描件/拍照）+ HTTPS（Let's Encrypt 免费证书）**
 
-> HTTPS 需要域名。下面凡是 `发票.你的域名.com` 的地方，换成你实际的域名。
-> 并且要先到 DNS 服务商把该域名的 A 记录指向 `8.155.146.150`。
+> 你的域名：**blinest.icu**（托管在 Cloudflare）
+> 本方案使用子域名 **invoice.blinest.icu**
+>
+> ⚠ **必须先做这一步**：到 Cloudflare 加一条 A 记录
+> ```
+> 类型: A    名称: invoice    内容: 8.155.146.150    代理状态: 仅限 DNS（灰色云朵）
+> ```
+> **代理状态一定要选「仅限 DNS」**。如果开着橙色云朵（Cloudflare 代理），
+> Let's Encrypt 验证会失败——它会解析到 Cloudflare 的 IP 而不是你的服务器。
 
 ---
 
@@ -117,7 +124,7 @@ curl -s -X POST http://127.0.0.1:3923/upload -H "X-Token: $INVOICE_TOKEN"
 ### 4.1 先确认域名解析（在你 Windows 电脑上）
 
 ```powershell
-nslookup 发票.你的域名.com
+nslookup invoice.blinest.icu
 # 应该返回 8.155.146.150
 ```
 
@@ -139,7 +146,7 @@ sudo ufw reload
 
 ```bash
 cd /opt/invoice-src
-sudo bash deploy/setup-nginx-https.sh 发票.你的域名.com 你的邮箱@example.com
+sudo bash deploy/setup-nginx-https.sh invoice.blinest.icu 你的邮箱
 ```
 
 脚本会依次完成：
@@ -157,7 +164,7 @@ sudo bash deploy/setup-nginx-https.sh 发票.你的域名.com 你的邮箱@examp
 ```
 ==========================================
  完成！
- 服务地址: https://发票.你的域名.com
+ 服务地址: https://invoice.blinest.icu
 ==========================================
 ```
 
@@ -165,16 +172,16 @@ sudo bash deploy/setup-nginx-https.sh 发票.你的域名.com 你的邮箱@examp
 
 ```bash
 # 服务活着
-curl https://发票.你的域名.com/health
+curl https://invoice.blinest.icu/health
 # {"ok":true,"port":3923,"auth":true,"ocr":true}
 
 # 不带令牌被拒
-curl -s -o /dev/null -w "%{http_code}\n" -X POST https://发票.你的域名.com/upload
+curl -s -o /dev/null -w "%{http_code}\n" -X POST https://invoice.blinest.icu/upload
 # 401
 
 # 证书有效期
-echo | openssl s_client -servername 发票.你的域名.com \
-      -connect 发票.你的域名.com:443 2>/dev/null | openssl x509 -noout -dates
+echo | openssl s_client -servername invoice.blinest.icu \
+      -connect invoice.blinest.icu:443 2>/dev/null | openssl x509 -noout -dates
 ```
 
 `ocr:true` 说明 OCR 已经就绪。
@@ -203,7 +210,7 @@ sudo certbot renew --dry-run       # 测试续期（不会真的续）
 |---|---|
 | 思源地址 | `http://8.155.146.150:6806` |
 | API 令牌 | 你云端思源的令牌 |
-| 发票解析服务 | `https://发票.你的域名.com` |
+| 发票解析服务 | `https://invoice.blinest.icu` |
 | 解析服务令牌 | 第 2 步生成的 `INVOICE_TOKEN` |
 
 ### 在代码里调
@@ -212,7 +219,7 @@ sudo certbot renew --dry-run       # 测试续期（不会真的续）
 InvoiceModule.init({
   base:   'http://8.155.146.150:6806',
   token:  '云端思源令牌',
-  parser: 'https://发票.你的域名.com',
+  parser: 'https://invoice.blinest.icu',
   parserToken: '第2步生成的令牌'
 }).mount(document.getElementById('app'));
 ```
@@ -220,7 +227,7 @@ InvoiceModule.init({
 ### 从你的电脑远程测一下
 
 ```powershell
-curl.exe -s https://发票.你的域名.com/health
+curl.exe -s https://invoice.blinest.icu/health
 ```
 
 返回 `{"ok":true,...}` 就通了。
