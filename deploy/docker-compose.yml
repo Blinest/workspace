@@ -1,0 +1,61 @@
+# 发票解析服务 · docker compose
+#
+# 用法：
+#   cd 项目根目录
+#   export INVOICE_TOKEN=$(openssl rand -hex 24)
+#   docker compose -f deploy/docker-compose.yml up -d --build
+#
+# 看日志：
+#   docker compose -f deploy/docker-compose.yml logs -f
+#
+# 停止：
+#   docker compose -f deploy/docker-compose.yml down
+
+services:
+  invoice:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        # 改成 1 可以识别扫描件/图片（镜像大 300MB 左右）
+        WITH_OCR: "0"
+    image: invoice-parser:latest
+    container_name: invoice-parser
+    restart: unless-stopped
+
+    environment:
+      # 容器内必须 0.0.0.0
+      INVOICE_HOST: "0.0.0.0"
+      INVOICE_PORT: "3923"
+      INVOICE_MAX_UPLOAD: "20971520"
+      # ⚠ 必改：在宿主机上先 export INVOICE_TOKEN=xxx 再启动
+      #    留空表示不校验（只在本机内网用才可以）
+      INVOICE_TOKEN: "${INVOICE_TOKEN:-}"
+
+    ports:
+      # ⚠ 只绑本机，让 Nginx 转发。
+      #    如果暂时没有 Nginx、想直接对外，改成 "3923:3923"，
+      #    但务必在防火墙里只放行你自己的 IP。
+      - "127.0.0.1:3923:3923"
+
+    # 限制日志大小，免得把磁盘写满
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    # 基础加固
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    # 服务只在 /tmp 写临时文件（OCR 渲染的图片），tmpfs 够了
+    tmpfs:
+      - /tmp
+    volumes:
+      # ⚠ OCR 模型首次运行会下载到 ~/.cache，只读根文件系统下会失败。
+      #   即使当前没开 OCR 也留着这个卷，以后开启时不用改配置。
+      - ocr-cache:/home/appuser/.cache
+
+volumes:
+  ocr-cache:
