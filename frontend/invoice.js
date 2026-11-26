@@ -682,9 +682,11 @@ function invWriteRow(parsed) {
   (invData.cols || []).forEach(function(c){ keyId[c.name] = c.id; });
 
   /* 1) 追加段落块，链接到 PDF */
-  var rel = String(parsed.path || "")
-    .replace(/^D:[\/\\]0_study[\/\\]0_7_output[\/\\]output[\/\\]data[\/\\]/i, "")
-    .replace(/\\/g, "/");
+  /* 原始路径可能带盘符或任意前缀；只保留 assets/ 之后的部分。
+     这里不假设任何具体目录（早先写死过某个本地路径）。 */
+  var rel = String(parsed.path || "").replace(/\\/g, "/");
+  var ai = rel.toLowerCase().indexOf("/assets/");
+  if (ai >= 0) rel = rel.slice(ai + 1);
   if (rel.indexOf("assets/") !== 0) rel = "assets/" + rel.replace(/^\/+/, "");
   var label = parsed.file || "发票.pdf";
   return post("/api/block/appendBlock", {
