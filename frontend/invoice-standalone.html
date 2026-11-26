@@ -79,6 +79,9 @@
     <label>发票解析服务（可选）
       <input id="cfgParser" placeholder="http://127.0.0.1:3923" />
     </label>
+    <label>解析服务令牌（可选）
+      <input id="cfgParserToken" type="password" placeholder="服务端设了 INVOICE_TOKEN 才需要" />
+    </label>
     <button id="btnConnect">连接</button>
   </div>
 
@@ -98,16 +101,19 @@
   var K_BASE = 'invoice.base';
   var K_TOKEN = 'invoice.token';
   var K_PARSER = 'invoice.parser';
+  var K_PARSER_TOKEN = 'invoice.parserToken';
 
   var elBase = document.getElementById('cfgBase');
   var elToken = document.getElementById('cfgToken');
   var elParser = document.getElementById('cfgParser');
+  var elParserToken = document.getElementById('cfgParserToken');
 
   /* 回填上次的配置 */
   try {
     elBase.value = localStorage.getItem(K_BASE) || 'http://127.0.0.1:6806';
     elToken.value = localStorage.getItem(K_TOKEN) || '';
     elParser.value = localStorage.getItem(K_PARSER) || '';
+    if (elParserToken) elParserToken.value = localStorage.getItem(K_PARSER_TOKEN) || '';
   } catch (e) {}
 
   function connect() {
@@ -117,14 +123,21 @@
       alert('请填思源地址和 API 令牌');
       return;
     }
+    var parser = elParser.value.trim();
+    var parserToken = elParserToken ? elParserToken.value.trim() : '';
     try {
       localStorage.setItem(K_BASE, base);
       localStorage.setItem(K_TOKEN, token);
-      localStorage.setItem(K_PARSER, elParser.value.trim());
+      localStorage.setItem(K_PARSER, parser);
+      localStorage.setItem(K_PARSER_TOKEN, parserToken);
     } catch (e) {}
 
-    window.InvoiceModule.init({ base: base, token: token })
-      .mount(document.getElementById('app'));
+    window.InvoiceModule.init({
+      base: base,
+      token: token,
+      parser: parser,            /* 留空则用默认 127.0.0.1:3923 */
+      parserToken: parserToken
+    }).mount(document.getElementById('app'));
   }
 
   document.getElementById('btnConnect').addEventListener('click', connect);

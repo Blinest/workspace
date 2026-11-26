@@ -65,12 +65,35 @@ GET  /health   {"ok": true}
 
 | 方法 | 作用 |
 |---|---|
-| `init({ base, token, assetRoot })` | 注入思源连接信息；`assetRoot` 可选 |
+| `init({ base, token, parser, parserToken })` | 注入连接信息 |
 | `mount(el)` | 渲染面板并加载数据 |
 | `refresh()` | 重新拉取 |
 | `getCfg()` | 读当前配置 |
 
 模块只依赖两样外部东西：`INV_CFG`（通过 `init` 注入）和 `window.__TAURI_INTERNALS__`（可选，浏览器里没有也能跑）。
+
+---
+
+## 解析服务：本地和服务器用同一套接口
+
+以前本地版走 `POST /parse`，传**服务器本地路径** ——
+这只有「解析服务和浏览器在同一台机器」才行，服务一放到服务器上就用不了。
+
+现在两边都走 `POST /upload`，传**文件内容**：
+
+```
+浏览器 / 工作台  --(multipart 上传 PDF)-->  解析服务  -->  返回字段
+```
+
+所以配置只要改一个地址：
+
+| 场景 | 解析服务地址 |
+|---|---|
+| 本机 | `http://127.0.0.1:3923`（默认，不用填） |
+| 自己的服务器 | `https://invoice.你的域名.com` |
+
+服务器端设了 `INVOICE_TOKEN` 时，客户端要同步填「解析服务令牌」。
+部署步骤见 [DEPLOY-INVOICE.md](DEPLOY-INVOICE.md)。
 
 ---
 

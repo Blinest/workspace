@@ -437,22 +437,32 @@ function invRefresh(){
   return invLoad(true).catch(function(){});
 }
 
-/* 导入发票：上传到思源 assets，再写入当月数据库 */
+/* 导入发票：上传到思源 assets（存档）+ 交给解析服务（取字段）→ 写入数据库 */
 /* 发票 PDF 解析服务地址。
+   本机默认 127.0.0.1:3923；部署到服务器后填反向代理的地址即可。 */
 
 var INV_PARSER_DEFAULT = "http://127.0.0.1:3923";
-function invParserBase(){
+
+function invParserCfg(){
+  var cfg = { base: INV_PARSER_DEFAULT, token: "" };
   try {
     var o = JSON.parse(localStorage.getItem("dsh.worktable.invoice.v1") || "{}");
     var b = String(o.base || "").trim().replace(/\/+$/, "");
-    return b || INV_PARSER_DEFAULT;
-  } catch (e) { return INV_PARSER_DEFAULT; }
+    if (b) cfg.base = b;
+    cfg.token = String(o.parserToken || "").trim();
+  } catch (e) {}
+  return cfg;
+}
+function invParserBase(){ return invParserCfg().base; }
+
+/* 调解析服务时带上令牌（服务端没配 INVOICE_TOKEN 时，多带不影响） */
+function invParserHeaders(){
+  var t = invParserCfg().token;
+  return t ? { "X-Token": t } : {};
 }
 var INV_PARSER = INV_PARSER_DEFAULT;
-/* 素材根目录：由 init() 传入；为空表示使用后端返回的相对路径 */
-var INV_ASSET_ROOT = "";
 
-/* 导入发票：上传到思源 assets → 本地解析 → 展示结果 */
+/* 导入发票：上传到思源 assets → 交给解析服务 → 展示结果 */
 function invImport(files){
   if (!files || !files.length) return;
   var S = INV_CFG;
@@ -479,7 +489,7 @@ function invImport(files){
       }
       uploaded++;
       invSetStatus("正在上传 " + uploaded + "/" + all.length + " 个文件…");
-      return { name: f.name, path: p };
+      return { name: f.name, path: p, file: f };
     }).catch(function(e){
       uploaded++;
       invSetStatus("正在上传 " + uploaded + "/" + all.length + " 个文件…");
@@ -506,17 +516,41 @@ function invImport(files){
       throw new Error("没有文件上传成功" + (errs.length ? "：" + errs[0] : ""));
     }
     invSetStatus("已上传 " + done.length + " 个，正在解析…", "#1B365D");
-    var abs = done.map(function(x){
-      var p = x.path.charAt(0) === "/" ? x.path.slice(1) : x.path;
-      return INV_ASSET_ROOT + "/" + p;
-    });
-    return fetch(invParserBase() + "/parse", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paths: abs })
-    }).then(function(r){
-      if (!r.ok) throw new Error("解析服务返回 HTTP " + r.status);
-      return r.json();
+    /* 解析：把**文件内容**发给解析服务（/upload）。
+       ⚠ 不再发服务器本地路径（/parse + 拼绝对路径）——
+       那样只有「解析服务和浏览器在同一台机器」才行，
+       解析服务放到服务器上就完全用不了。
+       现在本地和服务器走同一条路：传内容、拿字段。 */
+    var results = [];
+    function parseOne(item){
+      var fd = new FormData();
+      fd.append("file", item.file, item.name);
+      var url = invParserBase() + "/upload";
+      return fetch(url, {
+        method: "POST",
+        headers: invParserHeaders(),
+        body: fd
+      }).then(function(r){
+        if (r.status === 401) throw new Error("解析服务要求令牌（401）");
+        if (!r.ok) throw new Error("解析服务返回 HTTP " + r.status);
+        return r.json();
+      }).then(function(j){
+        /* 发相对路径不跨域时，服务端拿不到原文件名，这里补回来 */
+        if (j && j.ok && !j.file) j.file = item.name;
+        if (j && j.ok) j.assetPath = item.path;
+        results.push(j);
+      }).catch(function(e){
+        results.push({ ok: false, file: item.name, error: String(e && e.message || e) });
+      });
+    }
+    var pi = 0;
+    function nextParse(){
+      if (pi >= done.length) return Promise.resolve();
+      var it = done[pi++];
+      return parseOne(it).then(nextParse);
+    }
+    return nextParse().then(function(){
+      return { ok: true, items: results };
     });
   }).then(function(res){
     var items = (res && res.items) || [];
@@ -682,9 +716,10 @@ function invWriteRow(parsed) {
   (invData.cols || []).forEach(function(c){ keyId[c.name] = c.id; });
 
   /* 1) 追加段落块，链接到 PDF */
-  /* 原始路径可能带盘符或任意前缀；只保留 assets/ 之后的部分。
-     这里不假设任何具体目录（早先写死过某个本地路径）。 */
-  var rel = String(parsed.path || "").replace(/\\/g, "/");
+  /* 优先用思源上传接口返回的 assetPath —— 那是思源自己认的相对路径，
+     本地和远程都适用。parsed.path 只作兜底（老版本解析服务才会给）。
+     这里不假设任何本地目录（早先写死过某个本地路径）。 */
+  var rel = String(parsed.assetPath || parsed.path || "").replace(/\\/g, "/");
   var ai = rel.toLowerCase().indexOf("/assets/");
   if (ai >= 0) rel = rel.slice(ai + 1);
   if (rel.indexOf("assets/") !== 0) rel = "assets/" + rel.replace(/^\/+/, "");
@@ -788,14 +823,27 @@ function invCommitImport(){
 
   /* ---------- 对外接口 ---------- */
   root.InvoiceModule = {
-    /** 注入思源连接信息 */
+    /** 注入连接信息
+     *  cfg.base     思源地址（必填）
+     *  cfg.token    思源令牌（必填）
+     *  cfg.parser   解析服务地址（可选，默认 http://127.0.0.1:3923）
+     *  cfg.parserToken 解析服务令牌（可选，服务端设了 INVOICE_TOKEN 才需要）
+     */
     init: function (cfg) {
       cfg = cfg || {};
       INV_CFG = {
         base: String(cfg.base || '').replace(/\/+$/, ''),
         token: String(cfg.token || '')
       };
-      if (cfg.assetRoot) INV_ASSET_ROOT = String(cfg.assetRoot);
+      /* 解析服务单独存：本机可以不填，部署到服务器时填反代地址 */
+      try {
+        var o = {};
+        if (cfg.parser) o.base = String(cfg.parser).trim().replace(/\/+$/, '');
+        if (cfg.parserToken) o.parserToken = String(cfg.parserToken).trim();
+        if (o.base || o.parserToken) {
+          localStorage.setItem('dsh.worktable.invoice.v1', JSON.stringify(o));
+        }
+      } catch (e) {}
       return this;
     },
     /** 渲染到容器并加载数据 */
