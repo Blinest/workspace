@@ -8,7 +8,6 @@
 | 3918 | `regen-server.js` | 周报总结 / 番茄钟周报数据 | Node.js | 无（纯标准库） |
 | 3920 | `scrapling_fetch.py` | 网页正文抓取（剪藏助手） | Python | `scrapling` `lxml` `markdownify` `playwright` |
 | 3921 | `zhihu_bridge.py` | 知乎搜索 / 热榜 | Python | `zhihu-cli.exe` |
-| 3923 | `invoice_parser.py` | 发票 PDF 解析 | Python | `pymupdf` `rapidocr_onnxruntime` |
 
 ---
 
@@ -55,7 +54,6 @@ start-all.bat
 node regen-server.js
 python scrapling_fetch.py
 python zhihu_bridge.py
-python invoice_parser.py
 ```
 
 ### 4. 验证
@@ -64,7 +62,6 @@ python invoice_parser.py
 curl http://127.0.0.1:3918/health      # 周报
 curl "http://127.0.0.1:3920/fetch?url=https://example.com"   # 抓取
 curl "http://127.0.0.1:3921/search?q=测试"                    # 知乎
-curl http://127.0.0.1:3923/            # 发票
 ```
 
 ---
@@ -123,6 +120,5 @@ curl http://127.0.0.1:3923/            # 发票
 | `scrapling_fetch.py` | 抓取服务 |
 | `zhihu_bridge.py` | 知乎桥接 |
 | `zhihu-cli.exe` | 知乎命令行工具（如果放这里，`zhihu_bridge.py` 会自动找到） |
-| `invoice_parser.py` | 发票解析 |
 | `requirements.txt` | Python 依赖 |
 | `start-all.sh` / `start-all.bat` | 一键启动全部服务 |

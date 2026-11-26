@@ -4,7 +4,6 @@
 //!
 //!   * 3920  scrapling_fetch.py  —— 网页正文抓取（剪藏助手）
 //!   * 3921  zhihu_bridge.py     —— 知乎搜索 / 热榜（经 zhihu-cli）
-//!   * 3923  invoice_parser.py   —— 发票 PDF 解析（发票管家）
 //!   * 3918  regen-server.js     —— 周报总结 / 番茄钟周报的数据服务
 //!
 //! 这些服务也可以不从工作台启动 —— 在服务器上单独跑（见 services/README.md），
@@ -56,8 +55,7 @@ const SERVICES: [Service; 2] = [
     Service { name: "zhihu_bridge", port: 3921, script: "zhihu_bridge.py", subdir: "services", command: None },
     /* ⚠ 不在这里启动的服务：
        · 3918 周报  —— 本进程内的 Rust 实现，见 weekly.rs
-       · 3923 发票  —— 作为「拓展服务」跑在独立服务器上（含 OCR，依赖大），
-                       地址在界面「设置 → 拓展服务」里配置。
+                              地址在界面「设置 → 拓展服务」里配置。
        两者都不随安装包分发脚本。 */
 ];
 

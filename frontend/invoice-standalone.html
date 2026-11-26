@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>发票管家 · 独立版</title>
+<style>
+  :root {
+    --ink: #2b2a26;
+    --muted: #7b756a;
+    --line: #d9d2c2;
+    --bg: #fbf9f4;
+    --accent: #1B365D;
+    --warn: #d9a015;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 14px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    color: var(--ink);
+    background: var(--bg);
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 28px 20px 60px; }
+  header { margin-bottom: 22px; }
+  h1 { margin: 0 0 6px; font-size: 22px; font-weight: 650; letter-spacing: .3px; }
+  .sub { margin: 0; color: var(--muted); font-size: 13px; }
+  .cfg {
+    display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end;
+    padding: 14px; margin: 16px 0 22px;
+    background: #fff; border: 1px solid var(--line); border-radius: 10px;
+  }
+  .cfg label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .cfg input {
+    padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px;
+    font: inherit; font-size: 13px; min-width: 260px; background: #fffdf8;
+  }
+  .cfg button {
+    padding: 8px 16px; border: 1px solid var(--accent); border-radius: 7px;
+    background: var(--accent); color: #fff; font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .cfg button:hover { opacity: .9; }
+  #app { background: #fff; border: 1px solid var(--line); border-radius: 10px; min-height: 320px; }
+  .tip { margin-top: 14px; font-size: 12px; color: var(--muted); }
+  /* 发票面板用到的少量基础样式（完整样式见 invoice.css） */
+  #pane-invoice { padding: 16px; }
+  .lg-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .lg-status { font-size: 12.5px; color: var(--muted); }
+  .lg-spacer { flex: 1; }
+  .lg-neu {
+    padding: 6px 12px; border: 1px solid var(--line); border-radius: 7px;
+    background: #fffdf8; font: inherit; font-size: 12.5px; cursor: pointer; color: var(--accent);
+  }
+  .inv-upload { cursor: pointer; }
+  .inv-upload span {
+    display: inline-block; padding: 6px 12px; border: 1px solid var(--accent);
+    border-radius: 7px; color: #fff; background: var(--accent); font-size: 12.5px;
+  }
+  #invDrop {
+    padding: 26px; text-align: center; border: 2px dashed var(--line);
+    border-radius: 10px; color: var(--muted); font-size: 13px; margin-bottom: 14px;
+  }
+  #invDrop.inv-dragOn { border-color: var(--accent); background: #f0f4fa; }
+  .inv-stats { display: flex; gap: 18px; flex-wrap: wrap; margin: 12px 0; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>发票管家</h1>
+    <p class="sub">独立运行版 · 从思源笔记本「/生活工具/发票管家」读取数据</p>
+  </header>
+
+  <div class="cfg">
+    <label>思源地址
+      <input id="cfgBase" placeholder="http://127.0.0.1:6806" />
+    </label>
+    <label>API 令牌
+      <input id="cfgToken" type="password" placeholder="思源 → 设置 → 关于 → API 令牌" />
+    </label>
+    <label>发票解析服务（可选）
+      <input id="cfgParser" placeholder="http://127.0.0.1:3923" />
+    </label>
+    <button id="btnConnect">连接</button>
+  </div>
+
+  <div id="app"></div>
+
+  <p class="tip">
+    数据存在思源里，换台电脑只要填同样的地址和令牌就能看到同一批发票。
+    解析 PDF 需要单独跑「发票解析服务」（scripts/invoice_parser.py）。
+  </p>
+</div>
+
+<script src="invoice.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  var K_BASE = 'invoice.base';
+  var K_TOKEN = 'invoice.token';
+  var K_PARSER = 'invoice.parser';
+
+  var elBase = document.getElementById('cfgBase');
+  var elToken = document.getElementById('cfgToken');
+  var elParser = document.getElementById('cfgParser');
+
+  /* 回填上次的配置 */
+  try {
+    elBase.value = localStorage.getItem(K_BASE) || 'http://127.0.0.1:6806';
+    elToken.value = localStorage.getItem(K_TOKEN) || '';
+    elParser.value = localStorage.getItem(K_PARSER) || '';
+  } catch (e) {}
+
+  function connect() {
+    var base = elBase.value.trim();
+    var token = elToken.value.trim();
+    if (!base || !token) {
+      alert('请填思源地址和 API 令牌');
+      return;
+    }
+    try {
+      localStorage.setItem(K_BASE, base);
+      localStorage.setItem(K_TOKEN, token);
+      localStorage.setItem(K_PARSER, elParser.value.trim());
+    } catch (e) {}
+
+    window.InvoiceModule.init({ base: base, token: token })
+      .mount(document.getElementById('app'));
+  }
+
+  document.getElementById('btnConnect').addEventListener('click', connect);
+
+  /* 已经配过就直接连 */
+  if (elToken.value) connect();
+})();
+</script>
+</body>
+</html>

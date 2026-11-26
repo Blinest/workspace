@@ -238,7 +238,6 @@ fn is_setting_key(k: &str) -> bool {
                热键的真实状态由系统注册决定，前端启动时会用
                get_hotkey 的实际值覆盖缓存 —— 手改 JSON 会被冲掉，
                放进来只会误导。改热键请到设置页按组合键。 */
-            | "dsh.worktable.invoice.v1"
             | "dsh.worktable.scope.v1"
             | "dsh.worktable.scopekids.v1"
             | "dsh.worktable.autosteps.v1"
