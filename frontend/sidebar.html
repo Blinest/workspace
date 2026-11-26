@@ -4516,6 +4516,18 @@
     };
   }
   /* 全局并发闸门：同一时刻最多 3 个远端请求，避免把服务器打挂 */
+  /* ⚠ 并发闸门只该管**远端**服务器。
+     本地思源就在 127.0.0.1，一次请求 3~5ms，根本不需要限流；
+     而以前本地也走这道闸门，于是推送时出现这个现象：
+       云端请求慢（单个可达十几秒）把 3 个槽位占满
+       → 本地请求排在后面干等
+       → 「本地推送要等好几秒甚至十几秒」。
+     现在本地请求直接发，不进队列。 */
+  function isLocalBase(base){
+    var b = String(base || "").toLowerCase();
+    return b.indexOf("127.0.0.1") >= 0 || b.indexOf("localhost") >= 0 || b.indexOf("[::1]") >= 0;
+  }
+
   var RP_MAX = 3, rpActive = 0, rpQueue = [];
   function rpAcquire(){
     if (rpActive < RP_MAX) {
@@ -4532,6 +4544,11 @@
 
   function rPost(rc, path, body){
     if (!rc.token) return Promise.reject(new Error("远端服务器令牌未配置（设置 → 周报数据源）"));
+    /* 本地思源不排队：它快到根本不需要限流，
+       而排队会被慢的云端请求拖死。 */
+    if (isLocalBase(rc.base)) {
+      return rPostRaw(rc, path, body);
+    }
     return rpAcquire().then(function(){
       return rPostRaw(rc, path, body);
     }).then(function(v){ rpRelease(); return v; },
@@ -5395,6 +5412,14 @@
       return finishPush();
 
       function finishPush(){
+        /* ⚠ 推送成功后清掉「本地改动队列」（delta）。
+           这个队列是主窗口勾选时写进去的，用来告诉侧边栏「哪些变了」。
+           以前只在拉取/合并流程里清，普通推送从不清 ——
+           于是它无限累积（实测攒到 44 条历史记录）。
+           下一轮 scheduleSync 拿这份陈旧的队列重新算「变了哪些项目」，
+           又推一遍、又写文档…… 这就是「推送忽快忽慢、隔十几秒又跑一轮」
+           的原因。已经推成功的内容不需要再记着了。 */
+        try { clearDeltas(); } catch(eCD){}
         todoHint("已推送 " + ok + " 个项目到" + (label || "") + "（" + date + "）" + (fail ? "，" + fail + " 个失败" : ""), "#2f7a4f");
         return { ok: ok, fail: fail };
       }
@@ -7365,9 +7390,22 @@
               });
             });
             if (delHere.length) old.logs = snapLogs;
-            var logsDiffer = docLogs.length !== snapLogs.length || JSON.stringify(docLogs.map(function(l){ return [l.min, l.start, l.end, l.text||"", l.si===undefined?-1:l.si]; })) !== JSON.stringify(snapLogs.map(function(l){ return [l.min, l.start, l.end, l.text||"", l.si===undefined?-1:l.si]; }));
+            /* ⚠ 比较前先把「用户已删除的番茄」从文档侧剔掉。
+               这些番茄还留在文档里（下次推送才会被真正删掉），
+               如果拿它们参与比较，docLogs 一定比 snapLogs 多，
+               于是每一轮都判成"有变化" → 再推一次 → 文档重写
+               → 下一轮又比出差异…… 无限推送（这就是推送忽快忽慢、
+               甚至一直在后台重写的根源）。 */
+            var docLogsEff = delHere.length
+              ? docLogs.filter(function(l){
+                  return !delHere.some(function(d){
+                    return Number(d.min) === Number(l.min) && String(d.start||"").trim() === String(l.start||"").trim();
+                  });
+                })
+              : docLogs;
+            var logsDiffer = docLogsEff.length !== snapLogs.length || JSON.stringify(docLogsEff.map(function(l){ return [l.min, l.start, l.end, l.text||"", l.si===undefined?-1:l.si]; })) !== JSON.stringify(snapLogs.map(function(l){ return [l.min, l.start, l.end, l.text||"", l.si===undefined?-1:l.si]; }));
             if (logsDiffer) {
-              old.logs = docLogs.map(function(l){
+              old.logs = docLogsEff.map(function(l){
                 var o = { min: l.min, start: l.start, end: l.end, text: l.text || "" };
                 if (typeof l.si === "number") o.si = l.si;
                 return o;
@@ -7477,8 +7515,14 @@
           (fresh.items || []).forEach(function(t){ freshByName[String(t.name || "").trim()] = t; });
           (snap.items || []).forEach(function(st){
             var nm = String(st.name || "").trim();
-            /* 只处理本轮真正有变化的项目，其余任务完全不动 */
-            if (!changedProjects[nm]) return;
+            /* ⚠ changedProjects 的 key 是**项目名**，不是任务名。
+               以前这里写成 `if (!changedProjects[nm]) return;`（拿任务名去查），
+               永远命中不了 → 整个合并块被跳过，
+               文档里的变化合不进快照，下一轮又判成"有变化"，
+               于是一次次重复推送 —— 这就是「推送很慢」的另一半原因。
+               这里按任务所属的项目来判断。 */
+            var projOfSt = String((st.project) || "").trim() || inferProject(nm) || "未归类";
+            if (!changedProjects[projOfSt]) return;
             var ft = freshByName[nm];
             if (!ft || !Array.isArray(ft.subs)) return;
             var ftByText = {};
@@ -8412,8 +8456,24 @@
             /* 物理结果始终采纳：Rust 是按真实光标位置 + 浮层矩形算的，
                和事件时序无关，比任何前端标记都可靠。
                它是 true 就说明光标确实在浮层里；false 就说明不在。 */
+            var wasPhys = !!window.__ptrPhysInside;
             window.__ptrPhysInside = !!r.ptrIn;
             window.__pvAlive = !!r.alive;
+
+            /* ⚠ 关键：光标从浮层里**离开**的那一刻，要主动关一次。
+               以前这里只更新标记、不触发关闭，于是出现这个 bug：
+                 鼠标放到浮层上（ptrIn=true）
+                 → 移出去，浮层页面发 preview-pointer(false)
+                 → scheduleHide 被调用，但此刻 __ptrPhysInside 还是 true
+                   （轮询 60ms 才更新），守卫 ptrReallyInside() 判成"还在里面"
+                 → 直接 return，不关
+                 → 之后轮询把标记改成 false，可**没有新事件再触发隐藏**
+                 → 浮层永远留在屏幕上。
+               现在只要看到 true→false 的翻转，就补一次 scheduleHide。 */
+            if (wasPhys && !window.__ptrPhysInside) {
+              try { window.__ptrLeft = true; } catch(e){}
+              try { scheduleHide(); } catch(e){}
+            }
 
             /* ⚠ 这里**不做**主动关闭判断。
 
