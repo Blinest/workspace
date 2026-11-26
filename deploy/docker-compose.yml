@@ -17,8 +17,9 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
       args:
-        # 改成 1 可以识别扫描件/图片（镜像大 300MB 左右）
-        WITH_OCR: "0"
+        # 1 = 带 OCR（扫描件/拍照都能识别，镜像约 550MB）
+        # 0 = 不带（只解析文字版 PDF，镜像约 200MB）
+        WITH_OCR: "1"
     image: invoice-parser:latest
     container_name: invoice-parser
     restart: unless-stopped

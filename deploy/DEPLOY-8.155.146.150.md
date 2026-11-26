@@ -1,6 +1,11 @@
-# 部署到 8.155.146.150（Docker 版）
+# 部署到 8.155.146.150（Docker + OCR + HTTPS）
 
 照这个顺序做。每一步都给了验证命令，出问题能马上知道卡在哪。
+
+**本方案：带 OCR（能识别扫描件/拍照）+ HTTPS（Let's Encrypt 免费证书）**
+
+> HTTPS 需要域名。下面凡是 `发票.你的域名.com` 的地方，换成你实际的域名。
+> 并且要先到 DNS 服务商把该域名的 A 记录指向 `8.155.146.150`。
 
 ---
 
@@ -105,74 +110,90 @@ curl -s -X POST http://127.0.0.1:3923/upload -H "X-Token: $INVOICE_TOKEN"
 
 ---
 
-## 第 4 步：让它能被外面访问
+## 第 4 步：上 HTTPS（Nginx + Let's Encrypt）
 
-现在服务只绑在 `127.0.0.1:3923`，外网还连不上。两个选择：
+服务现在只绑在 `127.0.0.1:3923`，外网还连不上。用 Nginx 挡一层，顺便签免费证书。
 
-### 方案 A：走 Nginx 反向代理（推荐，能上 HTTPS）
+### 4.1 先确认域名解析（在你 Windows 电脑上）
 
-先装 Nginx：
+```powershell
+nslookup 发票.你的域名.com
+# 应该返回 8.155.146.150
+```
+
+没生效就先等几分钟，或者在 DNS 后台改好再继续。
+
+### 4.2 放行端口
 
 ```bash
-sudo apt install -y nginx          # Debian/Ubuntu
-# 或 sudo yum install -y nginx     # CentOS
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw reload
 ```
 
-新建配置：
+如果是云服务器，**还要去控制台的安全组里放行 80 和 443**——这一步最常被漏掉。
+
+### 4.3 一键配置
+
+服务器上执行（换成你的实际域名和邮箱）：
 
 ```bash
-sudo tee /etc/nginx/conf.d/invoice.conf > /dev/null <<'EOF'
-server {
-    listen 80;
-    server_name 8.155.146.150;
-
-    # 发票 PDF 可能十几 MB
-    client_max_body_size 20m;
-
-    location / {
-        proxy_pass         http://127.0.0.1:3923;
-        proxy_set_header   Host              $host;
-        proxy_set_header   X-Real-IP         $remote_addr;
-        proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
-        proxy_set_header   X-Forwarded-Proto $scheme;
-        proxy_read_timeout 120s;     # OCR 慢，别用默认 60s
-    }
-}
-EOF
-
-sudo nginx -t && sudo systemctl reload nginx
+cd /opt/invoice-src
+sudo bash deploy/setup-nginx-https.sh 发票.你的域名.com 你的邮箱@example.com
 ```
 
-放行 80 端口：
+脚本会依次完成：
+
+1. 检查域名是否解析到本机
+2. 确认解析服务在跑
+3. 装 Nginx
+4. 先配 HTTP 反代（给证书验证用）
+5. 用 certbot 申请 Let's Encrypt 证书
+6. 换成 HTTPS 配置 + 80 自动跳 443
+7. 配置证书自动续期
+
+看到这个就成功了：
+
+```
+==========================================
+ 完成！
+ 服务地址: https://发票.你的域名.com
+==========================================
+```
+
+### 4.4 验证
 
 ```bash
-sudo ufw allow 80/tcp          # 有 ufw 时
-# 或 sudo firewall-cmd --add-service=http --permanent && sudo firewall-cmd --reload
+# 服务活着
+curl https://发票.你的域名.com/health
+# {"ok":true,"port":3923,"auth":true,"ocr":true}
+
+# 不带令牌被拒
+curl -s -o /dev/null -w "%{http_code}\n" -X POST https://发票.你的域名.com/upload
+# 401
+
+# 证书有效期
+echo | openssl s_client -servername 发票.你的域名.com \
+      -connect 发票.你的域名.com:443 2>/dev/null | openssl x509 -noout -dates
 ```
 
-### 方案 B：直接开放 3923（简单，但不加密）
+`ocr:true` 说明 OCR 已经就绪。
 
-改 `deploy/docker-compose.yml` 里的端口映射：
+### 4.5 如果脚本失败
 
-```yaml
-ports:
-  - "3923:3923"
-```
+| 报错 | 原因 | 处理 |
+|---|---|---|
+| 域名解析不出 IP | DNS 没配或没生效 | 回去配 A 记录，等几分钟 |
+| certbot 验证失败 | 80 端口没放行 | 检查 ufw **和云控制台安全组** |
+| `nginx -t` 失败 | 配置文件语法错 | 看报错行，通常是域名写错 |
+| 端口 80 被占 | 已有别的网站占用 | 用 `ss -tlnp | grep :80` 查，改成已有站点的一个子路径 |
 
-重启：
+手动排查证书问题：
 
 ```bash
-docker compose -f deploy/docker-compose.yml up -d
+sudo certbot certificates          # 看现有证书
+sudo certbot renew --dry-run       # 测试续期（不会真的续）
 ```
-
-**然后一定要限制来源 IP**，否则谁拿到令牌都能用：
-
-```bash
-sudo ufw allow from 你的家庭宽带IP to any port 3923
-sudo ufw deny 3923
-```
-
----
 
 ## 第 5 步：配置客户端
 
@@ -182,7 +203,7 @@ sudo ufw deny 3923
 |---|---|
 | 思源地址 | `http://8.155.146.150:6806` |
 | API 令牌 | 你云端思源的令牌 |
-| 发票解析服务 | 方案 A：`http://8.155.146.150`　方案 B：`http://8.155.146.150:3923` |
+| 发票解析服务 | `https://发票.你的域名.com` |
 | 解析服务令牌 | 第 2 步生成的 `INVOICE_TOKEN` |
 
 ### 在代码里调
@@ -191,7 +212,7 @@ sudo ufw deny 3923
 InvoiceModule.init({
   base:   'http://8.155.146.150:6806',
   token:  '云端思源令牌',
-  parser: 'http://8.155.146.150',      // 方案 B 则加 :3923
+  parser: 'https://发票.你的域名.com',
   parserToken: '第2步生成的令牌'
 }).mount(document.getElementById('app'));
 ```
@@ -199,11 +220,7 @@ InvoiceModule.init({
 ### 从你的电脑远程测一下
 
 ```powershell
-# 方案 A
-curl.exe -s http://8.155.146.150/health
-
-# 方案 B
-curl.exe -s http://8.155.146.150:3923/health
+curl.exe -s https://发票.你的域名.com/health
 ```
 
 返回 `{"ok":true,...}` 就通了。
@@ -240,12 +257,23 @@ RUN pip install --no-cache-dir -r requirements-invoice.txt -i https://pypi.tuna.
 → 两处都要改：Nginx 的 `client_max_body_size`、环境变量 `INVOICE_MAX_UPLOAD`。
 
 **`ocr:false`，扫描件解析不出来**
-→ 重新构建时带上 OCR：
+→ 本方案默认就带 OCR。如果显示 false，看日志里有没有「OCR 不可用」：
 
 ```bash
-docker compose -f deploy/docker-compose.yml build --build-arg WITH_OCR=1
+docker compose -f deploy/docker-compose.yml logs | grep -i ocr
+```
+
+首次启动会后台加载模型（十几秒），期间 `ocr` 可能是 false，等一会儿再查。
+如果一直 false，说明 rapidocr 没装上，重新构建：
+
+```bash
+docker compose -f deploy/docker-compose.yml build --no-cache
 docker compose -f deploy/docker-compose.yml up -d
 ```
+
+**OCR 解析很慢**
+→ 正常。一张扫描件首次识别 5～15 秒。模型加载一次后会复用，
+服务启动时已经预热过了。Nginx 的超时设的是 180 秒，够用。
 
 **想确认服务重启后还在**
 → compose 里已经写了 `restart: unless-stopped`，Docker 开机自启就够了：

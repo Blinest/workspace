@@ -1,10 +1,10 @@
 # 发票解析服务 · 容器镜像
 #
-# 构建（只解析文字版 PDF，镜像约 200MB）：
+# 构建（默认带 OCR，能识别扫描件/图片，镜像约 550MB）：
 #   docker build -f deploy/Dockerfile -t invoice-parser .
 #
-# 构建（带 OCR，能识别扫描件/图片，镜像约 500MB）：
-#   docker build -f deploy/Dockerfile --build-arg WITH_OCR=1 -t invoice-parser .
+# 构建（不带 OCR，只解析文字版 PDF，镜像约 200MB）：
+#   docker build -f deploy/Dockerfile --build-arg WITH_OCR=0 -t invoice-parser .
 #
 # 运行：
 #   docker run -d --name invoice \
@@ -17,8 +17,8 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# 构建参数：WITH_OCR=1 时安装 OCR（能识别扫描件）
-ARG WITH_OCR=0
+# 构建参数：默认 1 = 带 OCR（扫描件/拍照都能识别）
+ARG WITH_OCR=1
 
 # pymupdf 是纯 wheel，不需要编译工具链
 COPY scripts/requirements-invoice.txt .
@@ -40,7 +40,7 @@ EXPOSE 3923
 RUN useradd -m -u 10001 appuser
 USER appuser
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s \
   CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3923/health',timeout=4).status==200 else 1)"
 
 CMD ["python", "invoice_parser.py"]

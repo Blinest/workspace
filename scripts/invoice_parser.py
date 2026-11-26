@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import hmac
+import threading
 import traceback
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,21 +34,49 @@ MAX_UPLOAD = int(os.environ.get("INVOICE_MAX_UPLOAD") or (20 * 1024 * 1024))
 # ---- OCR（可选）：图片型 PDF 用 rapidocr 识别 ----
 _ocr_engine = None
 _ocr_failed = False
+_ocr_lock = threading.Lock()
 
 
 def get_ocr():
+    """拿到 OCR 引擎（懒加载一次，之后复用）。
+
+    ⚠ 首次加载要读 ONNX 模型，可能十几秒。放在请求线程里做会：
+       · 让第一个请求看起来"卡住"
+       · 并发上来时重复初始化好几份（内存暴涨）
+    所以加锁 + 启动时预热（见 warmup_ocr）。"""
     global _ocr_engine, _ocr_failed
     if _ocr_engine is not None:
         return _ocr_engine
     if _ocr_failed:
         return None
-    try:
-        from rapidocr_onnxruntime import RapidOCR
-        _ocr_engine = RapidOCR()
-    except Exception:
-        _ocr_failed = True
-        _ocr_engine = None
+    with _ocr_lock:
+        # 双检：等锁期间可能已经有别的线程装好了
+        if _ocr_engine is not None:
+            return _ocr_engine
+        if _ocr_failed:
+            return None
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+            _ocr_engine = RapidOCR()
+        except Exception as e:
+            sys.stderr.write("[invoice] OCR 不可用: %s\n" % e)
+            _ocr_failed = True
+            _ocr_engine = None
     return _ocr_engine
+
+
+def warmup_ocr():
+    """启动时后台预热 OCR。
+    设 INVOICE_WARMUP=0 可关掉（比如内存很紧的机器）。"""
+    if os.environ.get("INVOICE_WARMUP", "1") == "0":
+        return
+    def _run():
+        t0 = __import__("time").time()
+        eng = get_ocr()
+        cost = __import__("time").time() - t0
+        if eng is not None:
+            sys.stderr.write("[invoice] OCR 已就绪（%.1fs）\n" % cost)
+    threading.Thread(target=_run, name="ocr-warmup", daemon=True).start()
 
 
 def ocr_pdf_pages(doc, max_pages=4):
@@ -595,6 +624,8 @@ def main():
         sys.stderr.write("[invoice] 已启用 token 鉴权\n")
     if BIND_HOST != "127.0.0.1":
         sys.stderr.write("[invoice] 警告：监听在 %s，请确认有防火墙或反向代理保护\n" % BIND_HOST)
+    # 后台预热 OCR：首次加载模型要十几秒，别让第一个请求来承担
+    warmup_ocr()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
