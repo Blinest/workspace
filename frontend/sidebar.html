@@ -5463,10 +5463,28 @@
       var _sy = JSON.parse(localStorage.getItem("dsh.worktable.sync.v1") || "{}");
       if (typeof _sy.autoPush === "boolean") _autoPushOn = _sy.autoPush;
     } catch(eS){}
-    /* 维护开关：pausePush 优先级最高，其次才是设置里的自动推送 */
-    try { if (localStorage.getItem("dsh.worktable.pausePush") === "1") return Promise.resolve(); } catch(eP){}
-    if (silent && !_autoPushOn) return Promise.resolve();
-    if (silent && !_urgent && Date.now() - lastPushDoneAt < PUSH_MIN_GAP) return Promise.resolve();
+    /* ⚠ 两个开关的语义要分清楚，否则会像上一版那样把推送整体掐死：
+
+       1) silent=false  = 用户**手动点**了推送按钮
+          → 永远执行，任何开关都不拦。
+
+       2) silent=true，且这轮是勾选等交互带出来的（_urgent）
+          → 属于「改动后自动推送」，受 autoPush / pausePush 控制。
+
+       3) silent=true，后台轮询冒出来的
+          → 同属自动推送，受开关控制；同一秒内的重复用限流挡掉。
+
+       上一版的 bug：pausePush 是无条件 return。
+       而主窗口取消勾选「改动后自动推送」时会把 pausePush 写成 "1"，
+       于是用户关掉自动推送之后，连手动点 ↑ 都推不出去，数据一直不更新。 */
+    if (silent) {
+      var _paused = false;
+      try { _paused = (localStorage.getItem("dsh.worktable.pausePush") === "1"); } catch(eP){}
+      /* 开关关着就只拦「自动推送」这一类 */
+      if (_paused || !_autoPushOn) return Promise.resolve();
+      /* 限流只针对后台轮询；勾选这类明确动作不丢 */
+      if (!_urgent && Date.now() - lastPushDoneAt < PUSH_MIN_GAP) return Promise.resolve();
+    }
     var raw = readSnapshot();
     if (!raw || !raw.items || !raw.items.length) { todoHint("还没有待办可推送"); return Promise.resolve(); }
     var rc = remoteCfg();
