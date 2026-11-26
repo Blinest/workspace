@@ -1,0 +1,38 @@
+[Unit]
+Description=发票 PDF 解析服务
+Documentation=https://github.com/Blinest/workspace
+After=network.target
+
+[Service]
+Type=simple
+# ⚠ 改成实际运行用户（建议专门建一个低权限用户）
+User=root
+WorkingDirectory=/opt/invoice
+
+# 监听地址：
+#   127.0.0.1 —— 前面有 Nginx 反代时用这个（推荐）
+#   0.0.0.0   —— 直接对外暴露时用（务必配合防火墙）
+Environment=INVOICE_HOST=127.0.0.1
+Environment=INVOICE_PORT=3923
+Environment=INVOICE_MAX_UPLOAD=20971520
+
+# ⚠ 必改：生成方式 python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+# 留空表示不校验（只有本机使用才可以留空）
+Environment=INVOICE_TOKEN=CHANGE_ME
+
+ExecStart=/opt/invoice/venv/bin/python /opt/invoice/invoice_parser.py
+
+Restart=on-failure
+RestartSec=3
+
+# 基本加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

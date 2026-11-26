@@ -14,12 +14,21 @@ import json
 import os
 import re
 import sys
+import hmac
 import traceback
+import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pymupdf
 
-PORT = 3923
+# ---- 运行期配置（都可用环境变量覆盖，方便部署到服务器）----
+PORT = int(os.environ.get("INVOICE_PORT") or 3923)
+# 本机默认只听 127.0.0.1；部署到服务器时设成 0.0.0.0
+BIND_HOST = os.environ.get("INVOICE_HOST") or "127.0.0.1"
+# 设了就要求请求带上同样的 token（X-Token 或 Authorization: Bearer xxx）
+AUTH_TOKEN = (os.environ.get("INVOICE_TOKEN") or "").strip()
+# 上传大小上限，默认 20MB
+MAX_UPLOAD = int(os.environ.get("INVOICE_MAX_UPLOAD") or (20 * 1024 * 1024))
 
 # ---- OCR（可选）：图片型 PDF 用 rapidocr 识别 ----
 _ocr_engine = None
@@ -99,8 +108,13 @@ def parse_invoice_pdf(path):
     if not text.strip():
         raise ValueError("PDF 里没有可提取的文本，OCR 也未能识别（可能 OCR 引擎未安装）")
 
+    return _extract_fields(text, os.path.basename(path), path=path, used_ocr=used_ocr)
+
+
+def _extract_fields(text, filename, path=None, used_ocr=False):
+    """从已经拿到的文本里提取发票字段。
+    抽出来是为了让「本地路径解析」和「上传字节解析」共用同一套规则。"""
     lines = [l.strip() for l in text.splitlines() if l.strip()]
-    _USED_OCR = used_ocr
 
     # 识别是否真的是发票：普通发票 / 航空行程单 / 火车票都算
     is_air = "客票行程单" in text or ("航空运输电子客票" in text)
@@ -111,9 +125,9 @@ def parse_invoice_pdf(path):
 
     out = {
         "ok": True,
-        "ocr": _USED_OCR,
-        "file": os.path.basename(path),
-        "path": path,
+        "ocr": bool(used_ocr),
+        "file": filename,
+        "path": path or "",
         "invoiceNo": "",
         "date": "",
         "buyer": "",
@@ -127,7 +141,6 @@ def parse_invoice_pdf(path):
         "item": "",
         "drawer": "",
         "ticketNo": "",
-        "ocr": False,
         "raw": text[:2000],
     }
 
@@ -369,6 +382,76 @@ def parse_invoice_pdf(path):
     return out
 
 
+def parse_multipart(ctype, raw):
+    """极简 multipart/form-data 解析。
+    只做这个服务需要的事：从每个 part 里取出 filename 和内容。
+    不引第三方库（部署时少一个依赖）。"""
+    m = re.search(r'boundary="?([^";]+)"?', ctype or "")
+    if not m:
+        return []
+    boundary = ("--" + m.group(1)).encode("utf-8")
+    out = []
+    for part in raw.split(boundary):
+        if not part or part in (b"--\r\n", b"--", b"\r\n"):
+            continue
+        part = part.lstrip(b"\r\n")
+        if part.startswith(b"--"):
+            continue
+        head, _, body = part.partition(b"\r\n\r\n")
+        if not _:
+            continue
+        # 去掉结尾的 \r\n
+        if body.endswith(b"\r\n"):
+            body = body[:-2]
+        head_txt = head.decode("utf-8", "replace")
+        fm = re.search(r'filename="([^"]*)"', head_txt)
+        if not fm:
+            continue
+        name = fm.group(1) or "upload.pdf"
+        # 只收一份基本名，防止路径穿越
+        name = os.path.basename(name.replace("\\", "/"))
+        if name:
+            out.append((name, body))
+    return out
+
+
+def parse_invoice_bytes(data, filename):
+    """从内存里的 PDF/图片字节解析发票。
+    服务器部署时浏览器传不了本地路径，只能传内容，所以走这个入口。"""
+    if not data:
+        raise ValueError("文件是空的")
+
+    lower = (filename or "").lower()
+    is_pdf = data[:4] == b"%PDF" or lower.endswith(".pdf")
+
+    if not is_pdf:
+        # 图片：交给 OCR
+        eng = get_ocr()
+        if eng is None:
+            raise RuntimeError("这是图片，但服务端没装 OCR（rapidocr_onnxruntime）")
+        tmp = os.path.join(tempfile.gettempdir(),
+                           "inv_upload_%d_%s" % (os.getpid(), filename or "img"))
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+            res, _ = eng(tmp)
+            text = "\n".join(r[1] for r in (res or []))
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        return _extract_fields(text, filename or "upload")
+
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    text = ""
+    for page in doc:
+        text += page.get_text()
+    if not text.strip():
+        text = ocr_pdf_pages(doc)
+    return _extract_fields(text, filename or "upload.pdf")
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -379,25 +462,84 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Token")
         self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
         self.end_headers()
         self.wfile.write(body)
+
+    def _authorized(self):
+        """带 token 部署时校验令牌。
+        没配 token（本机开发）就一律放行，保持原来的使用方式不变。"""
+        if not AUTH_TOKEN:
+            return True
+        got = (self.headers.get("X-Token")
+               or self.headers.get("Authorization") or "")
+        if got.lower().startswith("bearer "):
+            got = got[7:]
+        got = got.strip()
+        # 常量时间比较，避免计时攻击
+        return hmac.compare_digest(got, AUTH_TOKEN)
+
+    def _json_body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n else b"{}"
+        return json.loads(raw.decode("utf-8") or "{}")
 
     def do_OPTIONS(self):
         self._send(200, {"ok": True})
 
     def do_GET(self):
         if self.path.startswith("/health"):
-            self._send(200, {"ok": True, "port": PORT})
+            # health 不校验 token：反代/监控探活要用
+            self._send(200, {"ok": True, "port": PORT, "auth": bool(AUTH_TOKEN),
+                             "ocr": get_ocr() is not None})
         else:
             self._send(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):
+        if not self._authorized():
+            self._send(401, {"ok": False, "error": "未授权：请带上正确的 token"})
+            return
+
+        # ---- 上传接口：multipart/form-data，浏览器直接用这个 ----
+        if self.path.startswith("/upload"):
+            try:
+                ctype = self.headers.get("Content-Type") or ""
+                if "multipart/form-data" not in ctype:
+                    self._send(400, {"ok": False,
+                                     "error": "请用 multipart/form-data 上传文件"})
+                    return
+                n = int(self.headers.get("Content-Length") or 0)
+                if n <= 0:
+                    self._send(400, {"ok": False, "error": "没有收到文件"})
+                    return
+                if n > MAX_UPLOAD:
+                    self._send(413, {"ok": False,
+                                     "error": "文件太大（上限 %d MB）" % (MAX_UPLOAD // 1024 // 1024)})
+                    return
+                raw = self.rfile.read(n)
+                files = parse_multipart(ctype, raw)
+                if not files:
+                    self._send(400, {"ok": False, "error": "没有解析出文件字段"})
+                    return
+                results = []
+                for name, data in files:
+                    try:
+                        results.append(parse_invoice_bytes(data, name))
+                    except Exception as e:
+                        results.append({"ok": False, "file": name, "error": str(e)})
+                if len(results) == 1:
+                    self._send(200, results[0])
+                else:
+                    self._send(200, {"ok": True, "items": results})
+                return
+            except Exception as e:
+                self._send(500, {"ok": False, "error": str(e),
+                                 "trace": traceback.format_exc()[-800:]})
+                return
+
         try:
-            n = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(n) if n else b"{}"
-            req = json.loads(raw.decode("utf-8") or "{}")
+            req = self._json_body()
         except Exception as e:
             self._send(400, {"ok": False, "error": "bad json: %s" % e})
             return
@@ -439,8 +581,6 @@ class Handler(BaseHTTPRequestHandler):
                         skipped.append({"file": name, "reason": str(e)})
                 self._send(200, {"ok": True, "items": results, "skipped": skipped})
                 return
-                self._send(200, {"ok": True, "items": results})
-                return
 
             self._send(404, {"ok": False, "error": "not found"})
         except Exception as e:
@@ -448,8 +588,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    sys.stderr.write("[invoice] 发票解析服务已启动 http://127.0.0.1:%d\n" % PORT)
+    server = ThreadingHTTPServer((BIND_HOST, PORT), Handler)
+    where = "http://%s:%d" % (BIND_HOST, PORT)
+    sys.stderr.write("[invoice] 发票解析服务已启动 %s\n" % where)
+    if AUTH_TOKEN:
+        sys.stderr.write("[invoice] 已启用 token 鉴权\n")
+    if BIND_HOST != "127.0.0.1":
+        sys.stderr.write("[invoice] 警告：监听在 %s，请确认有防火墙或反向代理保护\n" % BIND_HOST)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
