@@ -3688,15 +3688,27 @@
     }
     return { isFirst: false, wc: bucket.wc || {} };
   }
-  /* 记录文档当前字数（每次统计都更新，这样第二天才有基线）
-     ⚠ 只在本日快照已存在时更新 —— 当日第一轮不写，
-     否则刚建立的基线立刻被当前值覆盖。 */
-  function wcRemember(day, docId, wc){
-    if (!docId) return;
+  /* 记录文档当前字数（每轮统计结束时**批量写一次**）。
+     ⚠ 以前是每篇文档调一次 saveWcSnap —— 一轮统计要写 10 次 localStorage。
+     localStorage 后面接的是 SQLite（kv-bridge），每次写都会落库、
+     还会派发 storage 事件；那些事件又会触发别的刷新逻辑，
+     于是「统计 → 写盘 → 事件 → 再统计」形成高频循环。
+
+     现在改成：调用方把 { id: wc } 收集好，一次性写。
+     内容没变时直接跳过，完全不碰磁盘。 */
+  function wcRememberBatch(day, map){
     var all = loadWcSnap();
-    if (!all[day]) return;
-    all[day].wc[docId] = wc;
+    if (!all[day]) return false;          /* 当日桶还没建立（首轮），不写 */
+    var bucket = all[day];
+    if (!bucket.wc) bucket.wc = {};
+    var changed = false;
+    for (var id in map) {
+      if (!Object.prototype.hasOwnProperty.call(map, id)) continue;
+      if (bucket.wc[id] !== map[id]) { bucket.wc[id] = map[id]; changed = true; }
+    }
+    if (!changed) return false;           /* 字数没变 → 不写盘 */
     saveWcSnap(all);
+    return true;
   }
 
   /* ---------- 知识图谱：结构概览 ---------- */
@@ -3855,16 +3867,19 @@
             d.isNew = (typeof b !== "number");
           }
         });
-        /* 当天第一轮先把基线完整记下来（此时增量还没法算），
-           之后每轮更新，保证明天有可比的值 */
-        edited.forEach(function(d){ wcRemember(day, d.id, d.wc || 0); });
+        /* 把本轮字数汇总成一个 map，**最后只写一次盘**。
+           首轮（isFirst）也要写：那天桶刚建好，需要把当前字数存成基线，
+           否则明天没得比。 */
+        var wcNow = {};
+        edited.forEach(function(d){ if (d.id) wcNow[d.id] = d.wc || 0; });
         if (baseInfo.isFirst) {
-          /* 首轮快照要落盘，否则 wcRemember 因为「当天桶不存在」直接跳过 */
           var all0 = loadWcSnap();
           if (all0[day]) {
-            edited.forEach(function(d){ if (d.id) all0[day].wc[d.id] = d.wc || 0; });
+            all0[day].wc = wcNow;      /* 首轮：整份当基线 */
             saveWcSnap(all0);
           }
+        } else {
+          wcRememberBatch(day, wcNow); /* 之后：只在字数变化时写 */
         }
 
         /* 编辑量太少的文档不参与统计：
