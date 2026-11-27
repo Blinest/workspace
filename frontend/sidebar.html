@@ -416,6 +416,14 @@
   .docTopWc{
     flex:none; color:#1B365D; font-weight:700; font-size:11.5px;
   }
+  /* 「今天写得最多」下面那行：当前全文多少字 */
+  .docTopSub{
+    font-size:10.5px; color:#a39c8e; padding:0 0 4px;
+  }
+  /* 增量：加了绿色、删了赭色、没变灰掉 */
+  .docItemAdd{ flex:none; color:#3E6B4F; font-weight:700; font-size:11px; }
+  .docItemCut{ flex:none; color:#b4453a; font-weight:700; font-size:11px; }
+  .docItemSame{ flex:none; color:#c9c2b0; font-size:11px; }
   .docEmpty{ font-size:11.5px; color:#b9b2a3; font-style:italic; }
 
   /* 详情卡：文档名加粗、编辑时间、字数右对齐 */
@@ -3639,6 +3647,58 @@
     if (at) at.textContent = "离线";
   }
 
+  /* ---------- 每日字数快照 ----------
+     要回答「今天改了多少字」，光有今天的总量不够 ——
+     必须有个昨天的基线做差。
+
+     做法：每天第一次统计时，把当天各文档的字数记进快照
+     （baseline = 今天开始时的字数），之后每次重算都和它比。
+     快照按日期分桶，只保留最近 7 天，避免无限增长。
+
+     为什么用「当天第一次」而不是「前一天最后一次」：
+       软件不一定每天都开，前一天可能根本没记录。
+       当天第一次看到的字数就是最接近「今天开始时」的值，
+       比拿几天前的数据算差更准。 */
+  var WCSNAP_KEY = "dsh.worktable.wcSnap.v1";
+
+  function loadWcSnap(){
+    try { return JSON.parse(localStorage.getItem(WCSNAP_KEY) || "{}") || {}; } catch(e){ return {}; }
+  }
+  function saveWcSnap(o){
+    try { localStorage.setItem(WCSNAP_KEY, JSON.stringify(o)); } catch(e){}
+  }
+  function todayKey(){
+    var d = new Date();
+    return d.getFullYear() + "-" + pad2(d.getMonth()+1) + "-" + pad2(d.getDate());
+  }
+  /* 拿今天的基线（当天第一次统计时建立，之后不再改动）。
+     ⚠ 这里的顺序很关键：先取基线 → 算增量 → 再更新快照。
+     如果把两步写反，基线会被当前值覆盖，增量永远是 0。 */
+  function wcBaseline(day){
+    var all = loadWcSnap();
+    var bucket = all[day];
+    if (!bucket) {
+      bucket = { at: Date.now(), wc: {} };
+      all[day] = bucket;
+      /* 只留最近 7 天 */
+      var days = Object.keys(all).sort();
+      while (days.length > 7) { delete all[days.shift()]; }
+      saveWcSnap(all);
+      return { isFirst: true, wc: {} };
+    }
+    return { isFirst: false, wc: bucket.wc || {} };
+  }
+  /* 记录文档当前字数（每次统计都更新，这样第二天才有基线）
+     ⚠ 只在本日快照已存在时更新 —— 当日第一轮不写，
+     否则刚建立的基线立刻被当前值覆盖。 */
+  function wcRemember(day, docId, wc){
+    if (!docId) return;
+    var all = loadWcSnap();
+    if (!all[day]) return;
+    all[day].wc[docId] = wc;
+    saveWcSnap(all);
+  }
+
   /* ---------- 知识图谱：结构概览 ---------- */
   function renderGraph(){
     var body = $("graphBody"), at = $("graphAt");
@@ -3677,7 +3737,6 @@
       /* ⚠ 字数用**思源自己的口径**（/api/block/getBlocksWordCount 的
          wordCount：中文按词、英文按词，不含标点和空白），
          不能用 length(content) —— 那是字符数，会偏大很多。
-
          主界面已经在算这份数据并缓存在 localStorage 里，
          这里直接复用，既准又快。缓存键是「文档 id」或「id@updated」。 */
       var WC_KEY = "dsh.worktable.wordcount.v1";
@@ -3762,50 +3821,138 @@
         /* 把正文长度挂到每篇文档上 */
         edited.forEach(function(d, i){ d.wc = wcs[i] || 0; });
 
+        /* ⚠ 总字数兜底：主界面的缓存可能是空的
+           （主界面没打开过、或者缓存被清过），
+           那 totalWc 会是 0 —— 但侧边栏自己刚算出了今天这些文档的字数。
+           拿它兜底，至少不会被显示成「总字数 0」。 */
+        var totalIsPartial = false;
+        if (!totalWc) {
+          var sumToday = 0;
+          edited.forEach(function(d){ sumToday += (d.wc || 0); });
+          if (sumToday) { totalWc = sumToday; totalIsPartial = true; }
+        }
+
+        /* ---- 今天改了多少字（增量）----
+           基线是「今天第一次统计时」的字数快照。
+           增量 = 当前字数 - 基线字数。
+           删除内容会出现负数，如实显示为「减少」。
+
+           ⚠ 当天第一次运行（isFirst）时基线=当前值，增量全是 0 ——
+           这没法避免（没有历史就没法做差），界面上会提示「从今天开始记录」。
+           第二天起就有真实增量了。 */
+        var day = todayKey();
+        var baseInfo = wcBaseline(day);
+        var base = baseInfo.wc;
+        edited.forEach(function(d){
+          if (baseInfo.isFirst) {
+            /* 第一天：没有基线，增量未知（不是 0，标成 null 好区分） */
+            d.delta = null;
+            d.isNew = false;
+          } else {
+            var b = base[d.id];
+            /* 基线里没有这篇 → 今天新建的文档，增量就是全文 */
+            d.delta = (typeof b === "number") ? ((d.wc || 0) - b) : (d.wc || 0);
+            d.isNew = (typeof b !== "number");
+          }
+        });
+        /* 当天第一轮先把基线完整记下来（此时增量还没法算），
+           之后每轮更新，保证明天有可比的值 */
+        edited.forEach(function(d){ wcRemember(day, d.id, d.wc || 0); });
+        if (baseInfo.isFirst) {
+          /* 首轮快照要落盘，否则 wcRemember 因为「当天桶不存在」直接跳过 */
+          var all0 = loadWcSnap();
+          if (all0[day]) {
+            edited.forEach(function(d){ if (d.id) all0[day].wc[d.id] = d.wc || 0; });
+            saveWcSnap(all0);
+          }
+        }
+
         /* 编辑量太少的文档不参与统计：
-           只改了几个字、或者只是打开看了一眼，不该进榜单。 */
+           只改了几个字、或者只是打开看了一眼，不该进榜单。
+           但「今天新增字数」要看增量，不看总量 ——
+           一篇 8000 字的文档今天加 50 字，不该算「写得最多」。 */
         var MIN_WC = 100;
         var counted = edited.filter(function(d){ return (d.wc || 0) >= MIN_WC; });
 
-        /* 按字数从多到少，只留最大的那篇 */
-        var sorted = counted.slice().sort(function(a2, b2){ return (b2.wc || 0) - (a2.wc || 0); });
-        var top = sorted[0];
-        var todayWc = 0;
+        /* 排名按**增量**从多到少：这才是「今天写得最多」的真实含义。
+           以前按总量排，长期文档永远第一。
+           第一天没有增量（delta 为 null），退回按总量排，并明确标注。 */
+        var noBase = baseInfo.isFirst;
+        var sorted = edited.slice().sort(function(a2, b2){
+          if (noBase) return (b2.wc || 0) - (a2.wc || 0);
+          return (b2.delta || 0) - (a2.delta || 0);
+        });
+        var top = noBase
+          ? (sorted[0] || null)                       /* 第一天：按总量取第一 */
+          : (sorted[0] && sorted[0].delta > 0 ? sorted[0] : null);
+        var todayWc = 0;      /* 今天编辑的文档当前总字数 */
+        var todayAdd = 0;     /* 今天净增字数 */
         counted.forEach(function(d){ todayWc += d.wc || 0; });
+        if (!noBase) edited.forEach(function(d){ todayAdd += (d.delta || 0); });
 
         var h = '<div class="grid2">'
           + '<div><b>' + fmtNum(docs) + '</b><span>总文档</span></div>'
-          + '<div><b>' + fmtWc(totalWc) + '</b><span>总字数</span></div>'
+          + '<div><b>' + fmtWc(totalWc) + '</b><span>' + (totalIsPartial ? '今日字数' : '总字数') + '</span></div>'
           + '</div>';
 
         h += '<div class="docToday">';
         if (top) {
           var name = String(top.content || "").replace(/<[^>]+>/g, "").trim() || "（无标题）";
+          var dlt = top.delta;
+          var headTxt = noBase ? '今天字数最多' : '今天写得最多';
           h += '<div class="docTop">'
-            + '<div class="docTopHead">今天写得最多</div>'
+            + '<div class="docTopHead">' + headTxt + (top.isNew ? '　·　今天新建' : '') + '</div>'
             + '<div class="docTopRow">'
             + '<span class="docTopNm" title="' + esc(name) + '">' + esc(name) + '</span>'
-            + '<span class="docTopWc">' + fmtWc(top.wc) + ' 字</span>'
-            + '</div></div>';
+            + '<span class="docTopWc">'
+            + (noBase ? (fmtWc(top.wc) + ' 字') : ('+' + fmtWc(dlt) + ' 字'))
+            + '</span>'
+            + '</div>'
+            + '<div class="docTopSub">'
+            + (noBase ? '从今天开始记录每日增量' : ('当前全文 ' + fmtWc(top.wc) + ' 字'))
+            + '</div>'
+            + '</div>';
+        } else if (edited.length) {
+          h += '<div class="docEmpty">今天还没有新增字数</div>';
         } else {
-          h += '<div class="docEmpty">' +
-            (edited.length ? '今天的编辑量都不到 ' + MIN_WC + ' 字' : '今天还没有编辑文档') +
-            '</div>';
+          h += '<div class="docEmpty">今天还没有编辑文档</div>';
         }
         h += '</div>';
 
         /* 完整版：文档名加粗、字数右对齐、带上编辑时间 */
         var detail = '<div class="docDetail">';
-        detail += '<div class="docDetailHead">今天编辑 ' + counted.length + ' 篇（≥' + MIN_WC + ' 字） · 共 ' + fmtWc(todayWc) + ' 字' +
-          (edited.length > counted.length ? '　·　另有 ' + (edited.length - counted.length) + ' 篇编辑量不足未计入' : '') +
+        var addTxt, addCls;
+        if (noBase) {
+          addTxt = "增量从明天起统计"; addCls = "";
+        } else if (todayAdd > 0) {
+          addTxt = "净增 " + fmtWc(todayAdd) + " 字"; addCls = "docItemAdd";
+        } else if (todayAdd < 0) {
+          addTxt = "净减 " + fmtWc(-todayAdd) + " 字"; addCls = "docItemCut";
+        } else {
+          addTxt = "净增 0 字"; addCls = "";
+        }
+        detail += '<div class="docDetailHead">今天编辑 ' + counted.length + ' 篇（≥' + MIN_WC + ' 字） · 共 ' + fmtWc(todayWc) + ' 字'
+          + '　·　<span class="' + addCls + '">' + addTxt + '</span>'
+          + (edited.length > counted.length ? '　·　另有 ' + (edited.length - counted.length) + ' 篇编辑量不足未计入' : '') +
           '</div>';
         if (sorted.length) {
           detail += '<div class="docList">' + sorted.map(function(d){
             var n = String(d.content || "").replace(/<[^>]+>/g, "").trim() || "（无标题）";
             var t = fmtClock(d.updated);
+            var dTxt, dCls;
+            if (d.delta === null || d.delta === undefined) {
+              dTxt = "—"; dCls = "docItemSame";
+            } else if (d.delta > 0) {
+              dTxt = "+" + fmtWc(d.delta); dCls = "docItemAdd";
+            } else if (d.delta < 0) {
+              dTxt = "-" + fmtWc(-d.delta); dCls = "docItemCut";
+            } else {
+              dTxt = "—"; dCls = "docItemSame";
+            }
             return '<div class="docItem" title="' + esc(n) + '">'
               + '<span class="docItemNm">' + esc(n) + '</span>'
               + '<span class="docItemTime">' + esc(t) + '</span>'
+              + '<span class="' + dCls + '">' + dTxt + '</span>'
               + '<span class="docItemWc">' + fmtWc(d.wc) + ' 字</span>'
               + '</div>';
           }).join("") + '</div>';
