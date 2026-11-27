@@ -1749,6 +1749,12 @@ html, body { margin: 0; padding: 0; }
               <label>发票解析服务地址</label>
               <input id="svcInvoice" class="dshell-input" placeholder="http://服务器IP:3923" />
             </div>
+            <div style="height:8px"></div>
+            <div class="lg-field">
+              <label>解析服务令牌（服务端设了 INVOICE_TOKEN 才需要）</label>
+              <input id="svcInvoiceToken" class="dshell-input lg-secret" type="password"
+                     placeholder="留空表示服务端没设令牌校验" />
+            </div>
             <div style="height:12px"></div>
             <div class="lg-actions">
               <button id="svcTest" class="dshell-btn dshell-btnGhost">测试连接</button>
@@ -4262,7 +4268,9 @@ function invParserBase(){
   } catch (e) { return INV_PARSER_DEFAULT; }
 }
 var INV_PARSER = INV_PARSER_DEFAULT;
-var INV_ASSET_ROOT = "D:/0_study/0_7_output/output/data";
+/* 不再需要本地路径前缀：解析服务改成接收文件内容（/upload），
+   写库用思源返回的相对路径。留着变量兼容旧代码。 */
+var INV_ASSET_ROOT = "";
 
 /* 导入发票：上传到思源 assets → 本地解析 → 展示结果 */
 function invImport(files){
@@ -4291,7 +4299,7 @@ function invImport(files){
       }
       uploaded++;
       invSetStatus("正在上传 " + uploaded + "/" + all.length + " 个文件…");
-      return { name: f.name, path: p };
+      return { name: f.name, path: p, file: f };
     }).catch(function(e){
       uploaded++;
       invSetStatus("正在上传 " + uploaded + "/" + all.length + " 个文件…");
@@ -4318,18 +4326,41 @@ function invImport(files){
       throw new Error("没有文件上传成功" + (errs.length ? "：" + errs[0] : ""));
     }
     invSetStatus("已上传 " + done.length + " 个，正在解析…", "#1B365D");
-    var abs = done.map(function(x){
-      var p = x.path.charAt(0) === "/" ? x.path.slice(1) : x.path;
-      return INV_ASSET_ROOT + "/" + p;
-    });
-    return fetch(invParserBase() + "/parse", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paths: abs })
-    }).then(function(r){
-      if (!r.ok) throw new Error("解析服务返回 HTTP " + r.status);
-      return r.json();
-    });
+    /* 解析：把**文件内容**发给解析服务（/upload），不再传服务器本地路径。
+       ⚠ 以前用 /parse + INV_ASSET_ROOT 拼绝对路径，
+       那只在「解析服务和本机是同一台」时成立；
+       服务放到服务器上之后必须改成上传文件内容。
+       令牌走 X-Token，对应服务端的 INVOICE_TOKEN。 */
+    var cfgP = invCfg();
+    var pToken = String(cfgP.parserToken || "").trim();
+    var results = [];
+    function parseOne(item){
+      var fd = new FormData();
+      fd.append("file", item.file, item.name);
+      var hdrs = pToken ? { "X-Token": pToken } : {};
+      return fetch(invParserBase() + "/upload", {
+        method: "POST", headers: hdrs, body: fd
+      }).then(function(r){
+        if (r.status === 401) throw new Error("解析服务要求令牌（401），请到设置检查令牌");
+        if (!r.ok) throw new Error("解析服务返回 HTTP " + r.status);
+        return r.json();
+      }).then(function(j){
+        if (j && j.ok) {
+          if (!j.file) j.file = item.name;
+          j.assetPath = item.path;   /* 思源返回的相对路径，写库时用 */
+        }
+        results.push(j);
+      }).catch(function(e){
+        results.push({ ok: false, file: item.name, error: String(e && e.message || e) });
+      });
+    }
+    var pi = 0;
+    function nextParse(){
+      if (pi >= done.length) return Promise.resolve({ ok: true, items: results });
+      var it = done[pi++];
+      return parseOne(it).then(nextParse);
+    }
+    return nextParse();
   }).then(function(res){
     var items = (res && res.items) || [];
     var good = items.filter(function(x){ return x.ok; });
@@ -4494,9 +4525,11 @@ function invWriteRow(parsed) {
   (invData.cols || []).forEach(function(c){ keyId[c.name] = c.id; });
 
   /* 1) 追加段落块，链接到 PDF */
-  var rel = String(parsed.path || "")
-    .replace(/^D:[\/\\]0_study[\/\\]0_7_output[\/\\]output[\/\\]data[\/\\]/i, "")
-    .replace(/\\/g, "/");
+  /* 优先用解析时带回来的 assetPath（思源返回的相对路径），
+     没有再退回 parsed.path。这里不假设任何本地目录。 */
+  var rel = String(parsed.assetPath || parsed.path || "").replace(/\\/g, "/");
+  var ai = rel.toLowerCase().indexOf("/assets/");
+  if (ai >= 0) rel = rel.slice(ai + 1);
   if (rel.indexOf("assets/") !== 0) rel = "assets/" + rel.replace(/^\/+/, "");
   var label = parsed.file || "发票.pdf";
   return post("/api/block/appendBlock", {
@@ -8597,43 +8630,76 @@ async function gradeAI(){
       .then(function(){ wsTestEl.disabled = false; });
   });
 
-  /* ---- 拓展服务：发票解析地址 ---- */
+  /* ---- 拓展服务：发票解析地址 + 令牌 ----
+     令牌是服务器端 INVOICE_TOKEN 设的那个值。
+     服务端没设令牌校验时留空即可（仍按旧方式请求）。 */
   var svcInvoiceEl = document.getElementById("svcInvoice");
+  var svcTokenEl   = document.getElementById("svcInvoiceToken");
   var svcResultEl  = document.getElementById("svcResult");
   function invCfg(){
     try { return JSON.parse(localStorage.getItem("dsh.worktable.invoice.v1") || "{}"); } catch(e){ return {}; }
   }
-  if (svcInvoiceEl) svcInvoiceEl.value = invCfg().base || "";
-  if (svcResultEl && invCfg().base) svcResultEl.textContent = "当前：" + invCfg().base;
+  function fillSvc(){
+    var c = invCfg();
+    if (svcInvoiceEl) svcInvoiceEl.value = c.base || "";
+    if (svcTokenEl) svcTokenEl.value = c.parserToken || "";
+    if (svcResultEl && c.base) svcResultEl.textContent = "当前：" + c.base;
+  }
+  fillSvc();
+  if (window.__CFG) window.__CFG.ready(fillSvc);
 
-  /* 保存发票解析地址（纯存，不发请求） */
+  /* 保存发票解析配置（纯存，不发请求） */
   function saveSvc(){
     var api = (svcInvoiceEl.value || "").trim().replace(/\/+$/, "");
+    var tk  = svcTokenEl ? (svcTokenEl.value || "").trim() : "";
     if (api && !/^https?:\/\//i.test(api)) {
       svcResultEl.textContent = "地址要以 http:// 或 https:// 开头";
       return false;
     }
     try {
-      if (api) localStorage.setItem("dsh.worktable.invoice.v1", JSON.stringify({ base: api }));
+      var o = {};
+      /* 令牌要一起存：只存地址会把令牌丢掉 */
+      var old = invCfg();
+      if (api) o.base = api;
+      else if (old.base) o.base = old.base;
+      if (tk) o.parserToken = tk;
+      if (Object.keys(o).length) localStorage.setItem("dsh.worktable.invoice.v1", JSON.stringify(o));
       else localStorage.removeItem("dsh.worktable.invoice.v1");
     } catch(e) {}
-    svcResultEl.textContent = "已保存" + (api ? "：" + api : "（用默认 " + INV_PARSER_DEFAULT + "）");
+    svcResultEl.textContent = "已保存" + (api ? "：" + api : "（用默认 " + INV_PARSER_DEFAULT + "）")
+      + (tk ? "（已设令牌）" : "");
     return true;
   }
 
-  autoSave([svcInvoiceEl], saveSvc);
+  autoSave([svcInvoiceEl, svcTokenEl], saveSvc);
 
   var svcTestEl = document.getElementById("svcTest");
   if (svcTestEl) svcTestEl.addEventListener("click", function(ev){
     ev.preventDefault();
     var api = (svcInvoiceEl.value || "").trim().replace(/\/+$/, "");
     var target = api || INV_PARSER_DEFAULT;
+    var tk = svcTokenEl ? (svcTokenEl.value || "").trim() : "";
     svcResultEl.textContent = "测试中…";
     svcTestEl.disabled = true;
-    fetch(target + "/health")
+    /* /health 不校验令牌，所以这里能测出「地址通不通」。
+       想验证令牌对不对，看返回里的 auth 字段：
+         auth:true  说明服务端设了令牌，你的令牌对不对得靠实际解析才知道
+         auth:false 说明服务端没设令牌，令牌栏留空即可 */
+    var hdrs = tk ? { "X-Token": tk } : {};
+    fetch(target + "/health", { headers: hdrs })
       .then(function(r){ if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
       .then(function(j){
-        svcResultEl.textContent = (j && j.ok) ? ("✓ 已连接 " + target) : ("✕ 服务响应异常");
+        if (!j || !j.ok) { svcResultEl.textContent = "✕ 服务响应异常"; return; }
+        var parts = ["✓ 已连接 " + target];
+        if (j.ocr === true)  parts.push("OCR 就绪");
+        else if (j.ocr === false) parts.push("未装 OCR（只能解析文字版 PDF）");
+        if (j.auth === true) {
+          parts.push(tk ? "服务端需要令牌（已填写，解析时生效）" : "服务端需要令牌，请在上面填");
+        } else {
+          parts.push("服务端未设令牌");
+        }
+        svcResultEl.style.color = (j.auth === true && !tk) ? "#d9a015" : "#3E6B4F";
+        svcResultEl.textContent = parts.join(" · ");
       })
       .catch(function(e){
         svcResultEl.textContent = "✕ 连不上 " + target + "（" + ((e && e.message) || e) + "）";

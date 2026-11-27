@@ -43,3 +43,6 @@ desktop.ini
 /.extra-tasks.json
 /.bak.json
 /.rebuilt.json
+
+# 部署打包产物，含临时文件，不入库
+invoice-deploy.tar.gz
