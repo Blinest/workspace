@@ -1,0 +1,8 @@
+# 便携包 / 模型 / 虚拟环境都不进仓库
+userprofile/
+models/
+.venv/
+__pycache__/
+*.pyc
+config.json
+*.log

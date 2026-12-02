@@ -1,0 +1,15 @@
+# OCR 服务端依赖（方式 B：用自己的 Python）
+#
+#   python -m venv .venv
+#   .venv\Scripts\pip install -r requirements.txt
+#
+# 方式 A（便携包）不需要装这些，包里自带运行时和模型。
+
+# 识别引擎
+pix2text==1.1.7
+
+# 发票解析：PDF 渲染 / 二维码
+pymupdf
+opencv-python-headless
+numpy
+pillow
