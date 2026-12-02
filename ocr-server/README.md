@@ -92,3 +92,41 @@ http://192.168.10.230:8891/health     → {"ok": true, "engine": "pix2text", ...
 - **端口**：默认 8891，改 `config.json` 里的 `port` 或命令行第一个参数。
 - **只给本机用**：`service.py` 不带 `--lan`、且 `config.json` 里 `host` 写 `127.0.0.1`。
 - `invoice_parse.py` 需要 `pymupdf` 和 `opencv-python`（二维码）；缺 cv2 时只是不返回二维码，不影响字段解析。
+
+---
+
+## 六、打包成 exe（给没有 Python 的机器）
+
+```powershell
+# 用便携包的运行时（依赖已装好，最快）
+powershell -ExecutionPolicy Bypass -File build-exe.ps1 -PortableDir "C:\...\OCR-Pix2Text-Portable"
+
+# 或者完全从零（会下载 torch，很慢）
+powershell -ExecutionPolicy Bypass -File build-exe.ps1
+```
+
+产物：
+
+```
+dist\OCRServer\OCRServer.exe     # 双击或命令行启动
+dist\OCRServer.zip                # 拷到别的机器解压即用
+```
+
+实测体积约 **800 MB～1 GB**（Pix2Text 依赖 torch，压不下去）；启动：`OCRServer.exe --lan`。
+
+### 模型怎么处理
+
+模型（`pix2text` / `cnocr` / `cnstd` / `Ultralytics` 四个目录，约 400 MB）**不放进 exe**：
+
+- 服务器能联网：首次运行自动下载到 `%APPDATA%`，等 `/health` 通即可；
+- 不能联网：把便携包 `userprofile\AppData\Roaming` 下的这四个目录，拷到目标机器的 `C:\Users\<用户名>\AppData\Roaming\` 即可。
+
+### 打包脚本做了什么
+
+1. 选解释器（便携包运行时 / 自建 venv）；
+2. 便携包没有 pip 时自动用 `get-pip.py` 引导（只需一次）；
+3. 装 PyInstaller；
+4. 按 `ocr-server.spec` 打包（`collect_all` 收集 pix2text/cnocr/cnstd/onnxruntime 的 yaml 与清单）；
+5. 压缩成 `dist\OCRServer.zip`。
+
+> `service.py` 里对 `sys.frozen` 做了处理：打包后 `ROOT` 取 exe 所在目录，所以 `config.json`、`userprofile/`（模型）都放在 exe 旁边就行。

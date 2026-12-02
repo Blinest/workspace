@@ -1,7 +1,10 @@
-# 便携包 / 模型 / 虚拟环境都不进仓库
+# 便携包 / 模型 / 虚拟环境 / 打包产物都不进仓库
 userprofile/
 models/
 .venv/
+.buildtools/
+build/
+dist/
 __pycache__/
 *.pyc
 config.json

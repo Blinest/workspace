@@ -23,7 +23,8 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+# 打包成 exe 后 __file__ 在 _internal 里，配置/模型要跟 exe 同级
+ROOT = os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 PORTABLE_HOME = os.path.join(ROOT, "userprofile")
 if os.path.isdir(PORTABLE_HOME):
     os.environ["USERPROFILE"] = PORTABLE_HOME
